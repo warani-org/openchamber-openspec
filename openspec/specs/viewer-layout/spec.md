@@ -283,8 +283,8 @@ its accessible name and tooltip. Other labelled bar controls SHALL keep their la
 Each board section heading SHALL be a disclosure control that collapses or expands its section and
 reports its state to assistive technology. A collapsed section SHALL keep its heading and count.
 `Collapse all` SHALL collapse every section and `Expand all` SHALL expand every section, Archived
-included. Without saved state, Planning, Ready, In progress and Complete SHALL start expanded and
-Archived SHALL start collapsed.
+included. Without saved state, To do, In progress and Complete SHALL start expanded and Archived
+SHALL start collapsed.
 
 #### Scenario: Collapse a section
 
@@ -337,19 +337,19 @@ read or save SHALL leave the board usable with the defaults or the current state
 
 #### Scenario: Refresh keeps collapse state
 
-- **WHEN** the user collapses Planning and then activates refresh
-- **THEN** Planning stays collapsed after the board reloads
+- **WHEN** the user collapses To do and then activates refresh
+- **THEN** To do stays collapsed after the board reloads
 
 #### Scenario: Project with a long path
 
 - **WHEN** the project's directory and root paths together exceed 128 characters and the user
-  collapses Ready, then reopens the panel
-- **THEN** Ready is still collapsed
+  collapses In progress, then reopens the panel
+- **THEN** In progress is still collapsed
 
 #### Scenario: Return to a project
 
-- **WHEN** the user collapses Ready in project A, opens project B, then returns to project A
-- **THEN** project B shows its own saved or default state, and project A shows Ready collapsed
+- **WHEN** the user collapses In progress in project A, opens project B, then returns to project A
+- **THEN** project B shows its own saved or default state, and project A shows In progress collapsed
 
 ### Requirement: Search shows matching sections without changing saved state
 
@@ -694,3 +694,27 @@ menu SHALL close. Layout changes SHALL NOT cause data reads, preference writes o
 
 - **WHEN** an open compact overflow menu is dismissed by a resize that leaves its trigger visible
 - **THEN** focus returns to that trigger without dispatching an action
+
+### Requirement: Active cards are grouped into three sections
+
+Active cards SHALL be grouped into exactly three sections: `To do` for Planning and Ready stages,
+`In progress` for the In progress stage and `Complete` for the Complete stage. `Archived` SHALL
+remain a separate section after Complete. Each section heading SHALL show its matching card count.
+
+#### Scenario: Planning and Ready share To do
+
+- **WHEN** the board has one Planning change and one Ready change
+- **THEN** the `To do 2` section contains both cards
+- **AND** no separate Planning or Ready section appears
+
+#### Scenario: In progress and Complete sections
+
+- **WHEN** the board has a partially complete change and a fully complete change
+- **THEN** the partially complete card appears under `In progress 1`
+- **AND** the fully complete card appears under `Complete 1`
+
+#### Scenario: Archived stays separate
+
+- **WHEN** archived changes exist beside active cards
+- **THEN** Archived remains the final section
+- **AND** archived cards do not count in the three active sections

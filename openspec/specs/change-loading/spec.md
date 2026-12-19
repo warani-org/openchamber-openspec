@@ -9,28 +9,39 @@ OpenSpec root behind each read, and retaining successful reads until Refresh.
 
 ### Requirement: Board loads list changes and summarise them together
 
-The change listing SHALL be authoritative for which changes appear and for their task counts.
-Summaries SHALL arrive in one service response, so cards appear together once it completes. The
-board SHALL show the listed count and task tally from the listing before the summaries arrive.
+The change listing SHALL be authoritative for which changes appear and for their task counts. For
+each loaded checkout, summaries SHALL arrive in one service response, and merged cards SHALL
+appear together once the loaded listings and summaries settle. The board SHALL show the merged
+listed count and task tally before the summaries arrive.
 
 #### Scenario: Load a board with no changes
 
-- **WHEN** a board load runs for a project with no active changes
+- **WHEN** a board load runs for a project with no active changes in any loaded checkout
 - **THEN** the board shows the empty state
 
 #### Scenario: Listing and summaries disagree
 
-- **WHEN** a change appears in the listing but not in the summary result
-- **THEN** that change is reported as no longer available, through the unavailable-change handling
-- **AND** a change in the summary result but not in the listing is not shown
+- **WHEN** a change appears in the listing of a loaded checkout but not in that checkout's summary
+  result
+- **THEN** that occurrence is reported as no longer available, through the unavailable-change
+  handling
+- **AND** a change in a summary result but not in the same listing is not shown
+
+#### Scenario: Merged tally before summaries
+
+- **WHEN** the current checkout lists a change at 0 of 16 tasks and a worktree lists it at 16 of 16
+- **THEN** the board shows one change and 16 of 16 tasks complete before summaries arrive
+- **AND** it does not add the two occurrences together
 
 ### Requirement: Batch summaries keep failures per change
 
-A change that the CLI cannot read, or whose metadata, artefact data, or paths fail validation, SHALL
-fail on its own while every other change still loads. A non-zero CLI exit that still returns a valid
-batch result SHALL NOT fail the whole board. A batch result that is missing, malformed, or reports a
-different root SHALL fail the board load through the board error handling. Retained-card,
-stale-card, and affected-area rules SHALL apply to each change.
+A change that the CLI cannot read, or whose metadata, artefact data, or paths fail validation,
+SHALL fail only for that occurrence while every other change still loads. A change SHALL be
+reported as a failed card only when every loaded occurrence for its name fails. A non-zero CLI
+exit that still returns a valid batch result SHALL NOT fail the whole board. A batch result that
+is missing, malformed, or reports a different root SHALL fail that source's load through the
+source error handling. Retained-card, stale-card, and affected-area rules SHALL apply to each
+merged change.
 
 #### Scenario: One malformed change
 
@@ -38,6 +49,12 @@ stale-card, and affected-area rules SHALL apply to each change.
   that change
 - **THEN** the other changes appear as cards
 - **AND** the malformed change shows a per-change read failure with the CLI's diagnostic message
+
+#### Scenario: Failed worktree occurrence keeps the change
+
+- **WHEN** the worktree occurrence of a change fails its summary while the main occurrence succeeds
+- **THEN** the merged card still appears using the successful occurrence
+- **AND** the failed occurrence does not add a separate error card
 
 #### Scenario: Retained card survives a per-change failure
 
@@ -47,7 +64,8 @@ stale-card, and affected-area rules SHALL apply to each change.
 
 #### Scenario: Batch result unusable
 
-- **WHEN** the batch status read produces no parseable result, or a result for a different root
+- **WHEN** the current checkout's batch status read produces no parseable result, or a result for a
+  different root
 - **THEN** the board reports a load error
 - **AND** no summaries are fabricated
 
@@ -77,22 +95,28 @@ SHALL be authorised by the change's current CLI-reported artefact outputs and pa
 
 ### Requirement: Successful reads are retained until Refresh
 
-Successful task and document reads SHALL be retained per selected directory, OpenSpec root, planning
-target and change, and reused when that change's detail opens again. Retained reads SHALL be
-discarded on explicit Refresh, context replacement or disposal, and for a change that leaves the
-listing or is deleted. A failed read SHALL stay failed until the user retries it. Retained reads
-SHALL NOT exceed 4 MiB per session: a read that would exceed it SHALL fail with an error asking the
-user to Refresh, and other retained reads SHALL NOT be evicted.
+Successful task and document reads SHALL be retained per loaded checkout directory, OpenSpec root,
+planning target and change, and reused when that occurrence's detail opens again. Retained reads
+from every loaded occurrence SHALL share one 4 MiB session budget. Retained reads SHALL be
+discarded on explicit Refresh, context replacement or disposal, and for a change that leaves its
+checkout listing or is deleted. A failed read SHALL stay failed until the user retries it. A read
+that would exceed the budget SHALL fail with an error asking the user to Refresh, and other
+retained reads SHALL NOT be evicted.
 
 #### Scenario: Reopen a change
 
 - **WHEN** the user reopens a change whose tasks and documents loaded successfully
 - **THEN** they display without new requests
 
+#### Scenario: Reopen a worktree occurrence
+
+- **WHEN** the user opens, closes and reopens a merged card whose winning occurrence is in a worktree
+- **THEN** its tasks and documents display without new requests
+
 #### Scenario: Refresh clears retained reads
 
 - **WHEN** the user chooses Refresh and reopens a change
-- **THEN** its tasks and documents are read afresh
+- **THEN** its tasks and documents are read afresh from every checkout
 
 #### Scenario: Reach the session budget
 
