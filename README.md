@@ -25,7 +25,7 @@ Requires:
    ```
 
 2. In OpenChamber's **Settings > Extensions**, add
-   `https://github.com/Warani/openchamber-openspec.git`.
+   `https://github.com/warani-org/openchamber-openspec.git`.
 3. Choose **Allow and enable** if you trust the requested permissions:
    - `prompt`: prepare workflows in the current chat.
    - `sessions`: read session activity and start workflow sessions or worktrees.
@@ -84,7 +84,7 @@ skills. With no tools or skills configured, update cannot install missing skills
 that limitation and keeps the guidance, without initialising the existing root. Apply and Sync
 refresh skills without reloading the board; initial setup loads the new board.
 
-Having trouble? [Raise an issue](https://github.com/Warani/openchamber-openspec/issues).
+Having trouble? [Raise an issue](https://github.com/warani-org/openchamber-openspec/issues).
 
 ## Contribute
 

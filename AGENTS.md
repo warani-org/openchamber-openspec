@@ -134,7 +134,7 @@ git push origin --delete change/<name>   # optionnel
 - **Commits** : conventionnels (`feat:`, `fix:`, `test:`, `docs:`, `chore:`)
 - **Branches** : `change/<name>`
 - **Branche principale** : `main` (le fork n'utilise pas `master`)
-- **Remotes** : `origin` = `https://github.com/Warani/openchamber-openspec.git`, `upstream` = `https://github.com/jaythomasonprojects/openchamber-openspec.git`
+- **Remotes** : `origin` = `https://github.com/warani-org/openchamber-openspec.git`, `upstream` = `https://github.com/jaythomasonprojects/openchamber-openspec.git`
 
 ## Setup and verification
 
