@@ -1,0 +1,8 @@
+schema: spec-driven
+created: 2026-12-19
+goal:
+  Show one Board of active OpenSpec changes for the current project and all its ready
+  worktrees, merging occurrences by change name, highlighting the most advanced source and
+  grouping changes into To do, In progress and Complete sections.
+affected_areas:
+  - feature
