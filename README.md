@@ -66,11 +66,12 @@ bar, following required planning artefacts first, then tasks.
 Desktop defaults to Card, phones to Compact and tablets to List; resizing does not switch views. An
 explicit choice stays across projects on this device when the host supports device storage. Search
 includes goals omitted from List. The filter beside Search offers label conditions and a
-selection-count badge. Narrow lists hide label previews but keep More, the primary action and its
-destination arrow. When those controls cannot fit, scroll their action strip horizontally. Open
-Change for complete names and labels. Collapse sections, or use **Archive all** for completed
-changes of the current checkout. Use **Refresh** after agent edits; worktree additions or removals
-appear on the next Refresh, context switch or create/delete load.
+selection-count badge. In narrow lists, labels then the source badge yield before the name
+truncates, while More, the primary action and its destination arrow stay available. When those
+action controls cannot fit, scroll their strip horizontally. Open Change for complete names and
+labels. Collapse sections, or use **Archive all** for completed changes of the current checkout. Use
+**Refresh** after agent edits; worktree additions or removals appear on the next Refresh, context
+switch or create/delete load.
 
 **Change view.** Read planning documents and tasks of the selected occurrence (the most advanced one
 from a card, or the occurrence linked to the session that opened it). Edit **Goal** and **Labels**,
