@@ -8,6 +8,17 @@ export const stages: { id: Stage; label: string; action: string }[] = [
   { id: "complete", label: "Complete", action: "archive" },
 ];
 
+export const boardSections: {
+  id: "todo" | "progress" | "complete" | "archived";
+  label: string;
+  stages: readonly Stage[];
+}[] = [
+  { id: "todo", label: "To do", stages: ["planning", "ready"] },
+  { id: "progress", label: "In progress", stages: ["progress"] },
+  { id: "complete", label: "Complete", stages: ["complete"] },
+  { id: "archived", label: "Archived", stages: [] },
+];
+
 export const workflowLabel = (stage: Stage) => stages.find((item) => item.id === stage)!.action;
 export const stageLabel = (stage: Stage) => stages.find((item) => item.id === stage)!.label;
 

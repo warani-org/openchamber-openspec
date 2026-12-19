@@ -2817,6 +2817,66 @@ ${GUEST_UI_LOOK_CSS}`;
   };
 
   // src/model.ts
+  var stageRank = {
+    planning: 0,
+    ready: 1,
+    progress: 2,
+    complete: 3
+  };
+  function taskRatio(completedTasks, totalTasks) {
+    return totalTasks === 0 ? 0 : completedTasks / totalTasks;
+  }
+  function compareOccurrences(left, right) {
+    const leftChange = left.occurrence.change;
+    const rightChange = right.occurrence.change;
+    return stageRank[rightChange.stage] - stageRank[leftChange.stage] || taskRatio(rightChange.completedTasks, rightChange.totalTasks) - taskRatio(leftChange.completedTasks, leftChange.totalTasks) || rightChange.completedTasks - leftChange.completedTasks || taskRatio(rightChange.completedArtifacts, rightChange.totalArtifacts) - taskRatio(leftChange.completedArtifacts, leftChange.totalArtifacts) || left.sourceIndex - right.sourceIndex;
+  }
+  function mergeOccurrences(occurrences) {
+    const groups = /* @__PURE__ */ new Map();
+    occurrences.forEach((occurrence, sourceIndex) => {
+      const id = occurrence.change.id;
+      let entries2 = groups.get(id);
+      if (!entries2) {
+        entries2 = [];
+        groups.set(id, entries2);
+      }
+      entries2.push({ occurrence, sourceIndex });
+    });
+    const merged = [];
+    for (const [id, entries2] of groups) {
+      const sorted = [...entries2].sort(compareOccurrences);
+      const winner = sorted[0].occurrence;
+      merged.push({
+        id,
+        change: winner.change,
+        source: winner.source,
+        scope: winner.scope,
+        occurrences: sorted.map((entry) => entry.occurrence)
+      });
+    }
+    return merged.sort((left, right) => left.id.localeCompare(right.id));
+  }
+  function compareListedChanges(left, right) {
+    return taskRatio(right.completedTasks, right.totalTasks) - taskRatio(left.completedTasks, left.totalTasks) || right.completedTasks - left.completedTasks || left.sourceIndex - right.sourceIndex || left.index - right.index;
+  }
+  function mergeListings(listings) {
+    const winners = /* @__PURE__ */ new Map();
+    listings.forEach((entries2, sourceIndex) => {
+      entries2.forEach((entry, index) => {
+        const candidate = {
+          id: entry.id,
+          completedTasks: entry.completedTasks,
+          totalTasks: entry.totalTasks,
+          sourceIndex,
+          index
+        };
+        const existing = winners.get(entry.id);
+        if (!existing || compareListedChanges(candidate, existing) < 0)
+          winners.set(entry.id, candidate);
+      });
+    });
+    return [...winners.values()].map(({ id, completedTasks, totalTasks }) => ({ id, completedTasks, totalTasks })).sort((left, right) => left.id.localeCompare(right.id));
+  }
   function requiredArtifactIds(change) {
     const byId = new Map(change.artifacts.map((artifact) => [artifact.id, artifact]));
     const required = /* @__PURE__ */ new Set();
@@ -3498,13 +3558,13 @@ ${GUEST_UI_LOOK_CSS}`;
   function createResources(client, options = {}) {
     const maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
     const cache = /* @__PURE__ */ new Map();
-    let context = null;
+    let contexts = [];
     let generation = 0;
     let bytes = 0;
     let disposed = false;
     const scopeKey = (scope) => JSON.stringify([scope.directory, scope.root, scope.planning]);
     const keyFor = (scope, change, kind, artifact = "", selector = "") => JSON.stringify([scope.directory, scope.root, scope.planning, change, kind, artifact, selector]);
-    const active2 = (scope) => !disposed && !!context && scopeKey(context) === scopeKey(scope);
+    const active2 = (scope) => !disposed && contexts.includes(scopeKey(scope));
     const state = (entry) => ({
       value: entry.value,
       pending: entry.pending !== null,
@@ -3515,10 +3575,13 @@ ${GUEST_UI_LOOK_CSS}`;
       cache.clear();
       bytes = 0;
     }
-    function setContext(scope) {
-      if (context && scope && scopeKey(context) === scopeKey(scope)) return;
+    function setContext(scopes) {
+      const list = scopes ? Array.isArray(scopes) ? scopes : [scopes] : [];
+      const next = [...new Set(list.map(scopeKey))].sort();
+      if (next.length === contexts.length && next.every((key, index) => key === contexts[index]))
+        return;
       refresh();
-      context = scope;
+      contexts = next;
     }
     function read(scope, key, load, retry = false) {
       if (!active2(scope))
@@ -3616,6 +3679,12 @@ ${GUEST_UI_LOOK_CSS}`;
     { id: "ready", label: "Ready", action: "apply" },
     { id: "progress", label: "In progress", action: "apply" },
     { id: "complete", label: "Complete", action: "archive" }
+  ];
+  var boardSections = [
+    { id: "todo", label: "To do", stages: ["planning", "ready"] },
+    { id: "progress", label: "In progress", stages: ["progress"] },
+    { id: "complete", label: "Complete", stages: ["complete"] },
+    { id: "archived", label: "Archived", stages: [] }
   ];
   var stageLabel = (stage) => stages.find((item) => item.id === stage).label;
   var workflowDestinations = (workflow) => workflow === "apply" ? ["current", "chat", "worktree"] : ["current", "chat"];
@@ -4218,6 +4287,103 @@ ${GUEST_UI_LOOK_CSS}`;
       off?.();
     }
   }
+  function directoryName(directory) {
+    const trimmed = directory.replace(/[\\/]+$/, "");
+    return trimmed.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
+  }
+  function worktreeLabel(tree) {
+    return tree.branch || tree.name || directoryName(tree.directory);
+  }
+  function fallbackSource(directory) {
+    return { kind: "checkout", label: directoryName(directory), directory };
+  }
+  function listProjectWorktrees(host2, project) {
+    return ready(
+      () => host2.listWorktrees(project.id),
+      (listener) => host2.onWorktrees(project.id, listener)
+    );
+  }
+  async function resolveChangeSources(host2, directory) {
+    const fallback = () => [fallbackSource(directory)];
+    let projects;
+    try {
+      projects = await ready(
+        () => host2.listProjects(),
+        (listener) => host2.onProjects(listener)
+      );
+    } catch {
+      return fallback();
+    }
+    let owner;
+    let trees;
+    const direct = projects.projects.filter((project) => project.directory === directory);
+    if (direct.length > 1) return fallback();
+    if (direct.length === 1) owner = direct[0];
+    else {
+      let mapped;
+      try {
+        mapped = await Promise.all(
+          projects.projects.map(async (project) => ({
+            project,
+            worktrees: (await listProjectWorktrees(host2, project)).worktrees
+          }))
+        );
+      } catch {
+        return fallback();
+      }
+      const matches = mapped.filter(
+        ({ worktrees }) => worktrees.some((tree) => tree.directory === directory)
+      );
+      if (matches.length !== 1) return fallback();
+      owner = matches[0].project;
+      trees = matches[0].worktrees;
+    }
+    if (!owner) return fallback();
+    if (!trees) {
+      try {
+        trees = (await listProjectWorktrees(host2, owner)).worktrees;
+      } catch {
+        if (owner.directory === directory)
+          return [
+            {
+              kind: "project",
+              label: owner.name || directoryName(owner.directory),
+              directory
+            }
+          ];
+        return fallback();
+      }
+    }
+    const sources = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (source) => {
+      if (seen.has(source.directory)) return;
+      seen.add(source.directory);
+      sources.push(source);
+    };
+    add({
+      kind: "project",
+      label: owner.name || directoryName(owner.directory),
+      directory: owner.directory
+    });
+    const readyTrees = trees.filter((tree) => tree.status === "ready").map((tree) => ({
+      kind: "worktree",
+      label: worktreeLabel(tree),
+      directory: tree.directory
+    })).sort(
+      (left, right) => (left.label < right.label ? -1 : left.label > right.label ? 1 : 0) || (left.directory < right.directory ? -1 : left.directory > right.directory ? 1 : 0)
+    );
+    for (const source of readyTrees) add(source);
+    if (!seen.has(directory)) {
+      const record2 = trees.find((tree) => tree.directory === directory);
+      add({
+        kind: record2 ? "worktree" : "checkout",
+        label: record2 ? worktreeLabel(record2) : directoryName(directory),
+        directory
+      });
+    }
+    return sources.length ? sources : fallback();
+  }
   async function inspectChatDestination(host2, directory) {
     const projects = await ready(
       () => host2.listProjects(),
@@ -4319,13 +4485,16 @@ ${GUEST_UI_LOOK_CSS}`;
           }
         });
       },
-      forChange(change) {
+      forChange(change, scopes) {
         if (!scope) return null;
-        const captured = scope;
+        const targets = scopes ?? [scope];
+        if (!targets.length) return null;
         const candidates2 = sessions.filter(
           (session2) => activityState(session2) && session2.items.some((item) => {
             const data = item.data;
-            return data && typeof data === "object" && !Array.isArray(data) && data.kind !== "project" && data.directory === captured.directory && data.root === captured.root && data.planning === captured.planning && data.change === change && data.collection === "active";
+            return data && typeof data === "object" && !Array.isArray(data) && data.kind !== "project" && data.change === change && data.collection === "active" && targets.some(
+              (target) => data.directory === target.directory && data.root === target.root && data.planning === target.planning
+            );
           })
         );
         const priority = { failed: 0, waiting: 1, running: 2 };
@@ -4940,7 +5109,7 @@ ${GUEST_UI_LOOK_CSS}`;
     contextNotice.textContent = "Select an OpenChamber project or worktree to view its OpenSpec changes.";
     const board = document.createElement("section");
     board.className = "board";
-    const sections = [...stages, { id: "archived", label: "Archived", action: "" }].map((stage) => {
+    const sections = boardSections.map((stage) => {
       const section = document.createElement("section");
       section.className = "stage";
       const label = document.createElement("h2");
@@ -4964,6 +5133,8 @@ ${GUEST_UI_LOOK_CSS}`;
     });
     body.append(contextNotice, board);
     const cards = /* @__PURE__ */ new Map();
+    let disposed = false;
+    let badgeFrame = 0;
     function paintProgress(entry) {
       const change = entry.current.change;
       const artifacts = change.totalArtifacts > 0 && (change.completedArtifacts < change.totalArtifacts || !change.totalTasks);
@@ -4999,10 +5170,74 @@ ${GUEST_UI_LOOK_CSS}`;
       } else
         candidate.closest(".change-card")?.querySelector(".card-main")?.focus();
     };
+    function paintTitleDescription(entry) {
+      const change = entry.current.change;
+      const completion = change.totalTasks ? `${change.completedTasks} of ${change.totalTasks} tasks complete` : "No tasks";
+      const source = entry.current.archived ? null : entry.current.source ?? null;
+      let description = completion;
+      if (source && entry.sourceRoot.hidden) description += `. Source: ${source.label}`;
+      if (!entry.status.hidden) description += `. ${entry.status.textContent}`;
+      if (entry.title.getAttribute("aria-description") !== description)
+        entry.title.setAttribute("aria-description", description);
+      const tip = source && entry.sourceRoot.hidden ? `Source: ${source.label}` : "";
+      if (entry.tooltipText !== tip) {
+        entry.tooltipText = tip;
+        if (tip) tooltip(entry.title, tip);
+        else {
+          entry.title.removeAttribute("data-tooltip");
+          entry.title.removeAttribute("title");
+        }
+      }
+    }
+    function reconcileSource(entry) {
+      const source = entry.current.archived ? null : entry.current.source ?? null;
+      const labelsExist = entry.current.change.affectedAreas.length > 0;
+      if (!source) {
+        entry.sourceRoot.hidden = true;
+      } else {
+        if (entry.sourceLabel !== source.label) {
+          entry.sourceLabel = source.label;
+          entry.sourceBadge.update({ label: source.label, tone: "neutral" });
+        }
+        if (presentation === "list") {
+          entry.preview.hidden = false;
+          entry.sourceRoot.hidden = false;
+          const width = entry.sourceRoot.getBoundingClientRect().width;
+          const available = entry.preview.getBoundingClientRect().width;
+          entry.sourceRoot.hidden = available <= 0 || width > available;
+        } else entry.sourceRoot.hidden = false;
+      }
+      if (presentation === "list") {
+        const sourceVisible = !!source && !entry.sourceRoot.hidden;
+        entry.preview.hidden = !sourceVisible && (source ? true : !labelsExist);
+      } else {
+        entry.preview.hidden = true;
+      }
+      paintTitleDescription(entry);
+    }
+    const reconcileBadges = () => {
+      for (const entry of cards.values()) reconcileSource(entry);
+    };
+    const scheduleBadges = () => {
+      if (badgeFrame || disposed) return;
+      badgeFrame = requestAnimationFrame(() => {
+        badgeFrame = 0;
+        if (!disposed) reconcileBadges();
+      });
+    };
+    const typography = new MutationObserver(scheduleBadges);
+    typography.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"]
+    });
+    const fontsChanged = () => scheduleBadges();
+    void document.fonts.ready.then(fontsChanged);
+    document.fonts.addEventListener("loadingdone", fontsChanged);
     const resized = () => {
       for (const entry of cards.values()) {
         paintProgress(entry);
         entry.action.reconcileLayout();
+        reconcileSource(entry);
       }
       search.update({
         value: searchValue,
@@ -5039,9 +5274,13 @@ ${GUEST_UI_LOOK_CSS}`;
         title.addEventListener("click", () => cards.get(cardKey)?.current.open());
         const status = document.createElement("span");
         status.className = "stale-label";
+        const sourceRoot = document.createElement("span");
+        sourceRoot.className = "source-badge";
+        sourceRoot.hidden = true;
+        const sourceBadge = mountBadge(sourceRoot, { label: "", tone: "neutral" });
         const titleRow = document.createElement("div");
         titleRow.className = "card-title-row title-name-row";
-        titleRow.append(title);
+        titleRow.append(title, sourceRoot);
         const activity = mountActivity(
           titleRow,
           (id) => cards.get(cardKey)?.current.openSession?.(id),
@@ -5050,6 +5289,9 @@ ${GUEST_UI_LOOK_CSS}`;
         titleRow.prepend(titleRow.querySelector(".session-activity"));
         const identity = document.createElement("div");
         identity.className = "list-identity";
+        const preview = document.createElement("div");
+        preview.className = "list-preview";
+        preview.hidden = true;
         node.append(titleRow, identity);
         const goal = document.createElement("p");
         goal.className = "card-goal";
@@ -5058,6 +5300,7 @@ ${GUEST_UI_LOOK_CSS}`;
         lower.className = "card-lower";
         node.append(lower);
         const areas = mountAreaBadges(lower, { compact: true });
+        const areasGroup = lower.querySelector(".affected-areas");
         const footer = document.createElement("div");
         footer.className = "card-footer";
         footer.append(progressRoot, actionRoot);
@@ -5066,6 +5309,12 @@ ${GUEST_UI_LOOK_CSS}`;
           node,
           titleRow,
           identity,
+          preview,
+          sourceRoot,
+          sourceBadge,
+          sourceLabel: "",
+          tooltipText: "",
+          areasGroup,
           title,
           titleText,
           taskCount,
@@ -5084,12 +5333,18 @@ ${GUEST_UI_LOOK_CSS}`;
         cards.set(cardKey, entry);
       }
       entry.current = item;
-      const nameParent = presentation === "list" ? entry.identity : entry.titleRow;
-      if (entry.title.parentElement !== nameParent) {
-        const labels = entry.node.querySelector(".affected-areas");
-        nameParent.append(entry.title);
-        if (presentation === "list") entry.identity.append(labels);
-        else entry.lower.prepend(labels);
+      if (presentation === "list") {
+        if (entry.title.parentElement !== entry.identity) entry.identity.append(entry.title);
+        if (entry.preview.parentElement !== entry.identity) entry.identity.append(entry.preview);
+        if (entry.sourceRoot.parentElement !== entry.preview) entry.preview.append(entry.sourceRoot);
+        if (entry.areasGroup.parentElement !== entry.preview) entry.preview.append(entry.areasGroup);
+        entry.preview.hidden = !(item.archived ? false : item.source) && !item.change.affectedAreas.length;
+      } else {
+        if (entry.title.parentElement !== entry.titleRow) entry.titleRow.append(entry.title);
+        if (entry.sourceRoot.parentElement !== entry.titleRow)
+          entry.titleRow.append(entry.sourceRoot);
+        if (entry.areasGroup.parentElement !== entry.lower) entry.lower.prepend(entry.areasGroup);
+        entry.preview.hidden = true;
       }
       entry.node.classList.toggle("archived", !!item.archived);
       entry.node.classList.toggle("has-labels", !!item.change.affectedAreas.length);
@@ -5098,10 +5353,6 @@ ${GUEST_UI_LOOK_CSS}`;
       entry.title.setAttribute("aria-label", change.id);
       const completion = change.totalTasks ? `${change.completedTasks} of ${change.totalTasks}` : "No tasks";
       entry.taskCount.textContent = completion;
-      entry.title.setAttribute(
-        "aria-description",
-        change.totalTasks ? `${completion} tasks complete` : completion
-      );
       if (entry.titleText.textContent !== change.id) entry.titleText.textContent = change.id;
       entry.areas.update(change.affectedAreas);
       entry.goal.textContent = change.goal ?? "";
@@ -5127,11 +5378,18 @@ ${GUEST_UI_LOOK_CSS}`;
       if (item.unavailable) entry.status.textContent = `${change.id} is no longer available.`;
       else if (item.stale)
         entry.status.textContent = `${change.id} is stale; latest summary unavailable.`;
-      if (!entry.status.hidden)
-        entry.title.setAttribute(
-          "aria-description",
-          `${entry.title.getAttribute("aria-description")}. ${entry.status.textContent}`
-        );
+      const source = item.archived ? null : item.source ?? null;
+      if (!source) {
+        entry.sourceLabel = "";
+        entry.sourceRoot.hidden = true;
+      } else {
+        if (entry.sourceLabel !== source.label) {
+          entry.sourceLabel = source.label;
+          entry.sourceBadge.update({ label: source.label, tone: "neutral" });
+        }
+        if (presentation !== "list") entry.sourceRoot.hidden = false;
+      }
+      paintTitleDescription(entry);
       return entry.node;
     }
     let currentAvailable = null;
@@ -5196,6 +5454,7 @@ ${GUEST_UI_LOOK_CSS}`;
           entry.action.dispose();
           entry.progress.dispose();
           entry.areas.dispose();
+          entry.sourceBadge.dispose();
           entry.activity.dispose();
           entry.node.remove();
           cards.delete(id);
@@ -5220,7 +5479,7 @@ ${GUEST_UI_LOOK_CSS}`;
         }
         for (const { stage, disclosure, disclosureHandle, grid, empty } of sections) {
           const matching = (stage.id === "archived" ? state.archiveError ? [] : state.archived ?? [] : state.cards).filter(
-            (item) => (stage.id === "archived" || item.change.stage === stage.id) && matches(item)
+            (item) => (stage.id === "archived" || stage.stages.includes(item.change.stage)) && matches(item)
           ).sort((a, b) => a.change.id < b.change.id ? -1 : a.change.id > b.change.id ? 1 : 0);
           disclosureHandle.update({ label: `${stage.label} ${matching.length}` });
           const collapsed = filtered ? matching.length === 0 : state.collapsed?.[stage.id] ?? stage.id === "archived";
@@ -5247,8 +5506,13 @@ ${GUEST_UI_LOOK_CSS}`;
           focused.focus({ preventScroll: true });
         restoreVisibleFocus(focused);
         for (const entry of cards.values()) entry.action.reconcileLayout();
+        scheduleBadges();
       },
       dispose() {
+        disposed = true;
+        cancelAnimationFrame(badgeFrame);
+        typography.disconnect();
+        document.fonts.removeEventListener("loadingdone", fontsChanged);
         main.removeEventListener("focusin", rememberFocus);
         main.removeEventListener("focusout", forgetFocus);
         window.removeEventListener("resize", resized);
@@ -5257,6 +5521,7 @@ ${GUEST_UI_LOOK_CSS}`;
           entry.action.dispose();
           entry.progress.dispose();
           entry.areas.dispose();
+          entry.sourceBadge.dispose();
           entry.activity.dispose();
         }
         cards.clear();
@@ -9291,13 +9556,20 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     const metadataRoot = layout.properties;
     metadataRoot.classList.add("detail-metadata");
     const metadata = mountMetadata(metadataRoot, callbacks.notify);
+    const badges = document.createElement("div");
+    badges.className = "detail-badges";
     const stage = document.createElement("div");
     stage.className = "stage-label";
     const stageBadge = mountBadge(stage, { label: "Planning", tone: "neutral" });
+    const sourceRoot = document.createElement("span");
+    sourceRoot.className = "source-badge";
+    sourceRoot.hidden = true;
+    const sourceBadge = mountBadge(sourceRoot, { label: "", tone: "neutral" });
+    badges.append(stage, sourceRoot);
     let openSession = () => {
     };
     const activity = mountActivity(nameGroup, (id) => openSession(id));
-    titleRow.append(stage);
+    titleRow.append(badges);
     const tabs = document.createElement("nav");
     tabs.className = "artifact-tabs";
     tabs.setAttribute("aria-label", "Planning artefacts");
@@ -9365,6 +9637,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
           label: state.archived ? "Archived" : stageLabel(state.change.stage),
           tone: tones[state.change.stage]
         });
+        const source = state.archived ? null : state.source ?? null;
+        sourceRoot.hidden = !source;
+        if (source) sourceBadge.update({ label: source.label, tone: "neutral" });
         refresh.update({ loading: state.loading });
         refreshTime.update(state.refreshedAt);
         if (!state.archived)
@@ -9457,6 +9732,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
         refresh.dispose();
         deleteAction.dispose();
         stageBadge.dispose();
+        sourceBadge.dispose();
         activity.dispose();
         metadata.dispose();
         action.dispose();
@@ -9878,8 +10154,7 @@ Report archived, skipped and blocked changes with reasons. If none qualify, make
 
   // src/panel/collapse.ts
   var collapseDefaults = () => ({
-    planning: false,
-    ready: false,
+    todo: false,
     progress: false,
     complete: false,
     archived: true
@@ -11158,6 +11433,14 @@ Check archival prerequisites, including verification and spec synchronisation; d
   }
 
   // src/panel/controller.ts
+  var scopeKeyOf = (scope) => JSON.stringify([scope.directory, scope.root, scope.planning]);
+  var sameScopeKey = (left, right) => !!left && !!right && scopeKeyOf(left) === scopeKeyOf(right);
+  var occurrenceKeyOf = (scope, change) => JSON.stringify([scope.directory, scope.root, scope.planning, change]);
+  var errorMessageOf = (caught, fallback) => caught instanceof Error ? caught.message : fallback;
+  var directoryLabel = (directory) => {
+    const trimmed = directory.replace(/[\\/]+$/, "");
+    return trimmed.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
+  };
   function projectItem(scope, workflow, title) {
     const data = { kind: "project", ...scope, workflow };
     if (JSON.stringify(data).length > 16e3)
@@ -11197,6 +11480,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
     let boardOperation = 0;
     let boardActive = false;
     let reconcileQueued = false;
+    let sources = [];
+    let loadedScopeKeys = /* @__PURE__ */ new Set();
+    let occurrences = /* @__PURE__ */ new Map();
+    let staleOccurrences = /* @__PURE__ */ new Set();
+    let sourceFailures = /* @__PURE__ */ new Map();
     let changes = [];
     let staleIds = /* @__PURE__ */ new Set();
     let unavailableIds = /* @__PURE__ */ new Set();
@@ -11210,7 +11498,10 @@ Check archival prerequisites, including verification and spec synchronisation; d
     let errorMessage = null;
     let search = "";
     let labelFilter = { condition: "contains", selected: [] };
+    let sourceSetKey = null;
     let selectedChange = null;
+    let selectedScope = null;
+    let selectedSource = null;
     let selectedArchived = false;
     let archivedUnavailable = /* @__PURE__ */ new Set();
     let archivedDetailError = null;
@@ -11248,6 +11539,54 @@ Check archival prerequisites, including verification and spec synchronisation; d
       sessionId = next;
       sessionGeneration++;
     }
+    const occurrenceKey = (scope2, id) => occurrenceKeyOf(scope2, id);
+    function scopeLoaded(target) {
+      return !!target && loadedScopeKeys.has(scopeKeyOf(target));
+    }
+    function occurrenceOf(changeId, target) {
+      if (!target) return void 0;
+      return occurrences.get(changeId)?.get(scopeKeyOf(target));
+    }
+    function sourceForScope(target) {
+      return sources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(target))?.source;
+    }
+    function deleteOccurrence(changeId, target) {
+      const map = occurrences.get(changeId);
+      if (!map) return false;
+      const removed = map.delete(scopeKeyOf(target));
+      if (!map.size) occurrences.delete(changeId);
+      staleOccurrences.delete(occurrenceKey(target, changeId));
+      refreshedAt.delete(occurrenceKey(target, changeId));
+      return removed;
+    }
+    function markScopeStale(target) {
+      const key = scopeKeyOf(target);
+      for (const [id, map] of occurrences)
+        if (map.has(key)) staleOccurrences.add(occurrenceKey(target, id));
+    }
+    function markAllOccurrencesStale() {
+      for (const [id, map] of occurrences)
+        for (const occurrence of map.values())
+          staleOccurrences.add(occurrenceKey(occurrence.scope, id));
+    }
+    function rebuildChanges() {
+      const list = [];
+      for (const loaded of sources) {
+        const key = scopeKeyOf(loaded.scope);
+        for (const map of occurrences.values()) {
+          const occurrence = map.get(key);
+          if (occurrence) list.push({ ...occurrence, source: loaded.source });
+        }
+      }
+      changes = mergeOccurrences(list);
+      staleIds = new Set(
+        changes.filter((item) => staleOccurrences.has(occurrenceKey(item.scope, item.id))).map((item) => item.id)
+      );
+    }
+    function detailUnavailableState(changeId) {
+      if (selectedArchived) return archivedUnavailable.has(changeId);
+      return unavailableIds.has(changeId) || !selectedScope || !occurrenceOf(changeId, selectedScope);
+    }
     function invalidate() {
       refreshedAt.clear();
       boardRefreshedAt = null;
@@ -11263,6 +11602,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
       activity.setScope(null);
       collapse.reset();
       resources.setContext(null);
+      sources = [];
+      loadedScopeKeys = /* @__PURE__ */ new Set();
+      occurrences = /* @__PURE__ */ new Map();
+      staleOccurrences = /* @__PURE__ */ new Set();
+      sourceFailures = /* @__PURE__ */ new Map();
       changes = [];
       staleIds = /* @__PURE__ */ new Set();
       unavailableIds = /* @__PURE__ */ new Set();
@@ -11270,6 +11614,8 @@ Check archival prerequisites, including verification and spec synchronisation; d
       listedCount = completedTasks = totalTasks = pendingSummaries = 0;
       loading = settled = false;
       selectedChange = null;
+      selectedScope = null;
+      selectedSource = null;
       selectedArchived = false;
       archivedUnavailable = /* @__PURE__ */ new Set();
       archivedDetailError = null;
@@ -11291,6 +11637,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       readGeneration++;
       search = "";
       labelFilter = { condition: "contains", selected: [] };
+      sourceSetKey = null;
       errorMessage = null;
       render();
     }
@@ -11314,7 +11661,6 @@ Check archival prerequisites, including verification and spec synchronisation; d
       }
       if (refresh) {
         resources.refresh();
-        projectView.refresh();
         readGeneration++;
         detailOpening++;
         files = /* @__PURE__ */ new Map();
@@ -11352,7 +11698,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
           const current = scope;
           planningRoot = listing.planningRoot;
           canSetup = false;
-          resources.setContext(current);
+          if (contextChanged) resources.setContext(current);
           activity.setScope(current);
           if (contextChanged) {
             let projectId = current.directory;
@@ -11364,94 +11710,361 @@ Check archival prerequisites, including verification and spec synchronisation; d
             await collapse.enter(projectId, current.root);
             if (scope !== current || epoch !== startingEpoch) return;
           }
-          const listed = new Set(listing.changes.map((entry) => entry.id));
-          void readArchived(current, startingEpoch, refresh);
-          void readSkills(current, startingEpoch);
-          if (selectedChange && !selectedArchived && !listed.has(selectedChange.id)) {
-            unavailableIds.add(selectedChange.id);
-            detailOpening++;
-            notify("error", "This change is no longer available. Refresh or return to the board.");
+          const resolved = await resolveChangeSources(host2, current.directory);
+          if (directory !== currentDirectory || epoch !== startingEpoch || operation !== boardOperation)
+            return;
+          if (!resolved.some((source) => source.directory === current.directory)) {
+            resolved.push({
+              kind: "checkout",
+              label: directoryLabel(current.directory),
+              directory: current.directory
+            });
           }
-          for (const change of changes)
-            if (!listed.has(change.id)) resources.invalidateChange(current, change.id);
-          changes = changes.filter((change) => listed.has(change.id));
-          staleIds = new Set([...staleIds].filter((id) => listed.has(id)));
+          const extraResults = await Promise.all(
+            resolved.map(async (source) => {
+              if (source.directory === current.directory)
+                return { source, status: "current" };
+              try {
+                return {
+                  source,
+                  status: "ok",
+                  listing: await client.list(source.directory)
+                };
+              } catch (error) {
+                return { source, status: "error", error };
+              }
+            })
+          );
+          if (directory !== currentDirectory || epoch !== startingEpoch || operation !== boardOperation)
+            return;
+          const previousSources = sources;
+          const previousByDirectory = new Map(
+            previousSources.map((item) => [item.source.directory, item])
+          );
+          const nextSources = [];
+          const listingEntries = /* @__PURE__ */ new Map();
+          const nextScopeKeys = /* @__PURE__ */ new Set();
+          const retainedFailedScopes = /* @__PURE__ */ new Set();
+          const listingErrorNotices = [];
+          const migrations = [];
+          sourceFailures = /* @__PURE__ */ new Map();
+          for (const result of extraResults) {
+            const source = result.source;
+            if (source.directory === current.directory) {
+              nextSources.push({ source, scope: current });
+              nextScopeKeys.add(scopeKeyOf(current));
+              listingEntries.set(scopeKeyOf(current), listing.changes);
+              continue;
+            }
+            if (result.status === "ok") {
+              const candidate = {
+                directory: result.listing.directory,
+                root: result.listing.root,
+                planning: result.listing.planning
+              };
+              const previous2 = previousByDirectory.get(source.directory);
+              const scope2 = previous2 && scopeKeyOf(previous2.scope) === scopeKeyOf(candidate) ? previous2.scope : candidate;
+              nextSources.push({ source, scope: scope2 });
+              nextScopeKeys.add(scopeKeyOf(scope2));
+              listingEntries.set(scopeKeyOf(scope2), result.listing.changes);
+              continue;
+            }
+            const error = result.error;
+            if (error instanceof ServiceRequestError && error.code === "NO_OPENSPEC_ROOT") continue;
+            const message = errorMessageOf(error, "The checkout could not be read.");
+            listingErrorNotices.push(`${source.label}: ${message} Use Refresh to try again.`);
+            const previous = previousByDirectory.get(source.directory);
+            if (previous) {
+              nextSources.push({ source, scope: previous.scope });
+              nextScopeKeys.add(scopeKeyOf(previous.scope));
+              retainedFailedScopes.add(scopeKeyOf(previous.scope));
+              sourceFailures.set(scopeKeyOf(previous.scope), message);
+            }
+          }
+          for (const previous of previousSources) {
+            const key = scopeKeyOf(previous.scope);
+            if (nextScopeKeys.has(key)) continue;
+            const target = nextSources.find(
+              (item) => item.source.directory === previous.source.directory
+            );
+            if (selectedChange && !selectedArchived && sameScopeKey(selectedScope, previous.scope) && target && listingEntries.get(scopeKeyOf(target.scope))?.some((entry) => entry.id === selectedChange.id)) {
+              const occurrence = occurrences.get(selectedChange.id)?.get(key);
+              if (occurrence)
+                migrations.push({
+                  occurrence,
+                  from: previous.scope,
+                  to: target.scope,
+                  refreshed: refreshedAt.get(occurrenceKey(previous.scope, selectedChange.id)),
+                  stale: staleOccurrences.has(occurrenceKey(previous.scope, selectedChange.id))
+                });
+            }
+            for (const [id, map] of occurrences) {
+              if (map.has(key)) {
+                deleteOccurrence(id, previous.scope);
+                resources.invalidateChange(previous.scope, id);
+              }
+            }
+          }
+          for (const migration of migrations) {
+            let map = occurrences.get(migration.occurrence.change.id);
+            if (!map) {
+              map = /* @__PURE__ */ new Map();
+              occurrences.set(migration.occurrence.change.id, map);
+            }
+            map.set(scopeKeyOf(migration.to), {
+              ...migration.occurrence,
+              scope: migration.to
+            });
+            if (migration.refreshed !== void 0)
+              refreshedAt.set(
+                occurrenceKey(migration.to, migration.occurrence.change.id),
+                migration.refreshed
+              );
+            if (migration.stale)
+              staleOccurrences.add(occurrenceKey(migration.to, migration.occurrence.change.id));
+            selectedScope = migration.to;
+            selectedSource = nextSources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(migration.to))?.source ?? null;
+          }
+          for (const loaded of nextSources) {
+            const entries2 = listingEntries.get(scopeKeyOf(loaded.scope));
+            if (!entries2) continue;
+            const listedHere = new Set(entries2.map((entry) => entry.id));
+            for (const [id, map] of occurrences) {
+              if (map.has(scopeKeyOf(loaded.scope)) && !listedHere.has(id)) {
+                deleteOccurrence(id, loaded.scope);
+                resources.invalidateChange(loaded.scope, id);
+              }
+            }
+          }
+          for (const key of retainedFailedScopes) {
+            const loaded = nextSources.find((item) => scopeKeyOf(item.scope) === key);
+            if (loaded) markScopeStale(loaded.scope);
+          }
+          sources = nextSources;
+          loadedScopeKeys = new Set(nextSources.map((item) => scopeKeyOf(item.scope)));
+          const nextSourceSetKey = JSON.stringify(
+            nextSources.map((item) => scopeKeyOf(item.scope)).sort()
+          );
+          if (sourceSetKey !== null && sourceSetKey !== nextSourceSetKey)
+            labelFilter = { condition: "contains", selected: [] };
+          sourceSetKey = nextSourceSetKey;
+          resources.setContext(sources.map((item) => item.scope));
+          if (refresh && projectOpen) projectView.refresh();
+          const buildListingGroups = () => sources.map((loaded) => {
+            const entries2 = listingEntries.get(scopeKeyOf(loaded.scope));
+            if (entries2)
+              return entries2.map(({ id, completedTasks: completedTasks2, totalTasks: totalTasks2 }) => ({
+                id,
+                completedTasks: completedTasks2,
+                totalTasks: totalTasks2
+              }));
+            const proxy = [];
+            for (const [id, map] of occurrences) {
+              const occurrence = map.get(scopeKeyOf(loaded.scope));
+              if (occurrence)
+                proxy.push({
+                  id,
+                  completedTasks: occurrence.change.completedTasks,
+                  totalTasks: occurrence.change.totalTasks
+                });
+            }
+            return proxy;
+          });
+          const initialListing = mergeListings(buildListingGroups());
+          const listed = new Set(initialListing.map((entry) => entry.id));
+          if (selectedChange && !selectedArchived) {
+            if (!occurrenceOf(selectedChange.id, selectedScope)) {
+              if (!occurrences.has(selectedChange.id)) unavailableIds.add(selectedChange.id);
+              detailOpening++;
+              notify("error", "This change is no longer available. Refresh or return to the board.");
+            }
+          }
           unavailableIds = new Set(
             [...unavailableIds].filter((id) => listed.has(id) || id === selectedChange?.id)
           );
           failures = failures.filter((item) => listed.has(item.id));
-          listedCount = listing.changes.length;
-          completedTasks = listing.changes.reduce((count2, entry) => count2 + entry.completedTasks, 0);
-          totalTasks = listing.changes.reduce((count2, entry) => count2 + entry.totalTasks, 0);
-          pendingSummaries = listedCount;
+          rebuildChanges();
+          listedCount = initialListing.length;
+          completedTasks = initialListing.reduce((count2, entry) => count2 + entry.completedTasks, 0);
+          totalTasks = initialListing.reduce((count2, entry) => count2 + entry.totalTasks, 0);
+          pendingSummaries = initialListing.length;
           settled = true;
           render();
+          for (const notice of listingErrorNotices) notify("error", notice);
+          void readArchived(current, startingEpoch, refresh);
+          void readSkills(current, startingEpoch);
           if (closedProject) {
             boardView.scrollTop = boardScroll;
             queueMicrotask(
               () => appRoot.querySelector(".heading h1 button")?.focus()
             );
           }
-          const summaries = await client.summaries(current, listing.changes);
-          if (epoch !== startingEpoch || scope !== current || operation !== boardOperation) return;
-          for (const entry of summaries) {
+          const summaryPromises = sources.map(async (loaded) => {
+            const entries2 = listingEntries.get(scopeKeyOf(loaded.scope));
+            if (!entries2) return { loaded, retained: true };
             try {
-              if ("error" in entry) throw entry.error;
-              const summary = entry.summary;
-              if (epoch !== startingEpoch || scope !== current || operation !== boardOperation)
-                return;
-              const derived = deriveChange(summary);
-              refreshedAt.set(derived.id, Date.now());
-              changes = [...changes.filter((item) => item.id !== derived.id), derived].sort(
-                (a, b) => a.id.localeCompare(b.id)
-              );
-              unavailableIds.delete(derived.id);
-              if (!selectedArchived && selectedChange?.id === derived.id) {
-                selectedChange = derived;
-                if (refresh) {
-                  const owner = taskArtifact(derived);
-                  const valid = activeView === "tasks" || derived.artifacts.some((item) => item.id === selectedArtifact);
-                  if (!valid) {
-                    const first = derived.artifacts.find(
-                      (item) => item.id !== owner && derived.documents?.some((document2) => document2.artifactId === item.id)
-                    );
-                    selectedArtifact = first?.id ?? derived.artifacts[0]?.id ?? "";
-                    activeView = selectedArtifact === owner || !selectedArtifact ? "tasks" : "document";
-                  }
-                  startContent(derived);
-                }
-              }
-              staleIds.delete(derived.id);
-              failures = failures.filter((item) => item.id !== derived.id);
-            } catch (caught) {
-              if (epoch !== startingEpoch || scope !== current || operation !== boardOperation)
-                return;
-              if (caught instanceof ServiceRequestError && caught.code === "PLANNING_CHANGED") {
-                planningChanged();
-                return;
-              }
-              if (caught instanceof ServiceRequestError && caught.code === "ROOT_CHANGED") {
-                invalidate();
-                loadBoard();
-                return;
-              }
-              failures = [
-                ...failures.filter((item) => item.id !== entry.id),
-                {
-                  id: entry.id,
-                  error: caught instanceof Error ? caught.message : "Change could not be read."
-                }
-              ];
-              if (changes.some((item) => item.id === entry.id)) staleIds.add(entry.id);
-              if (caught instanceof ServiceRequestError && caught.code === "CHANGE_UNAVAILABLE")
-                unavailableIds.add(entry.id);
+              return { loaded, results: await client.summaries(loaded.scope, entries2) };
+            } catch (error) {
+              return { loaded, error };
             }
+          });
+          const outcomes = await Promise.all(summaryPromises);
+          if (directory !== currentDirectory || epoch !== startingEpoch || operation !== boardOperation)
+            return;
+          const currentOutcome = outcomes.find((item) => sameScopeKey(item.loaded.scope, current));
+          if (currentOutcome && "error" in currentOutcome) {
+            const caught = currentOutcome.error;
+            if (caught instanceof ServiceRequestError && caught.code === "PLANNING_CHANGED") {
+              planningChanged();
+              return;
+            }
+            if (caught instanceof ServiceRequestError && caught.code === "ROOT_CHANGED") {
+              invalidate();
+              loadBoard();
+              return;
+            }
+            pendingSummaries = 0;
+            markAllOccurrencesStale();
+            rebuildChanges();
+            errorMessage = errorMessageOf(caught, "The board could not be loaded.");
+            canSetup = false;
+            notify("error", `${errorMessage} Use Refresh to try again.`);
+            render();
+            return;
           }
+          const pendingFailures = /* @__PURE__ */ new Map();
+          const succeededChangeIds = /* @__PURE__ */ new Set();
+          const failedSourceNotices = [];
+          let abort = null;
+          for (const outcome of outcomes) {
+            if ("error" in outcome) {
+              const loaded2 = outcome.loaded;
+              const message = errorMessageOf(
+                outcome.error,
+                "The checkout summaries could not be read."
+              );
+              failedSourceNotices.push(
+                `${loaded2.source.label}: ${message} Use Refresh to try again.`
+              );
+              sourceFailures.set(scopeKeyOf(loaded2.scope), message);
+              listingEntries.delete(scopeKeyOf(loaded2.scope));
+              markScopeStale(loaded2.scope);
+              continue;
+            }
+            const results = "results" in outcome ? outcome.results : void 0;
+            if (!results) continue;
+            const loaded = outcome.loaded;
+            const currentSource = sameScopeKey(loaded.scope, current);
+            for (const entry of results) {
+              try {
+                if ("error" in entry) throw entry.error;
+                const derived = deriveChange(entry.summary);
+                if (directory !== currentDirectory || epoch !== startingEpoch || operation !== boardOperation)
+                  return;
+                let map = occurrences.get(derived.id);
+                if (!map) {
+                  map = /* @__PURE__ */ new Map();
+                  occurrences.set(derived.id, map);
+                }
+                map.set(scopeKeyOf(loaded.scope), {
+                  scope: loaded.scope,
+                  source: loaded.source,
+                  change: derived
+                });
+                staleOccurrences.delete(occurrenceKey(loaded.scope, derived.id));
+                refreshedAt.set(occurrenceKey(loaded.scope, derived.id), Date.now());
+                succeededChangeIds.add(derived.id);
+                unavailableIds.delete(derived.id);
+                failures = failures.filter(
+                  (item) => !(item.id === derived.id && sameScopeKey(item.scope, loaded.scope))
+                );
+                if (!selectedArchived && selectedChange?.id === derived.id && sameScopeKey(selectedScope, loaded.scope)) {
+                  selectedChange = derived;
+                  selectedScope = loaded.scope;
+                  selectedSource = loaded.source;
+                  if (refresh) {
+                    const owner = taskArtifact(derived);
+                    const valid = activeView === "tasks" || derived.artifacts.some((item) => item.id === selectedArtifact);
+                    if (!valid) {
+                      const first = derived.artifacts.find(
+                        (item) => item.id !== owner && derived.documents?.some((document2) => document2.artifactId === item.id)
+                      );
+                      selectedArtifact = first?.id ?? derived.artifacts[0]?.id ?? "";
+                      activeView = selectedArtifact === owner || !selectedArtifact ? "tasks" : "document";
+                    }
+                    startContent(derived);
+                  }
+                }
+              } catch (caught) {
+                if (directory !== currentDirectory || epoch !== startingEpoch || operation !== boardOperation)
+                  return;
+                if (currentSource && caught instanceof ServiceRequestError && caught.code === "PLANNING_CHANGED") {
+                  abort = "planning";
+                  break;
+                }
+                if (currentSource && caught instanceof ServiceRequestError && caught.code === "ROOT_CHANGED") {
+                  abort = "root";
+                  break;
+                }
+                const key = occurrenceKey(loaded.scope, entry.id);
+                pendingFailures.set(key, {
+                  id: entry.id,
+                  scope: loaded.scope,
+                  error: caught,
+                  key
+                });
+                if (occurrenceOf(entry.id, loaded.scope)) staleOccurrences.add(key);
+              }
+            }
+            if (abort) break;
+          }
+          if (abort === "planning") {
+            planningChanged();
+            return;
+          }
+          if (abort === "root") {
+            invalidate();
+            loadBoard();
+            return;
+          }
+          const nextFailures = [];
+          for (const failure of pendingFailures.values()) {
+            if (succeededChangeIds.has(failure.id)) {
+              deleteOccurrence(failure.id, failure.scope);
+              continue;
+            }
+            if (failure.error instanceof ServiceRequestError && failure.error.code === "CHANGE_UNAVAILABLE")
+              unavailableIds.add(failure.id);
+            nextFailures.push({
+              id: failure.id,
+              scope: failure.scope,
+              error: errorMessageOf(failure.error, "Change could not be read.")
+            });
+          }
+          failures = nextFailures;
+          rebuildChanges();
+          const finalListing = mergeListings(buildListingGroups());
+          const tallyById = new Map(
+            finalListing.map((entry) => [entry.id, { ...entry }])
+          );
+          for (const merged of changes)
+            tallyById.set(merged.id, {
+              id: merged.id,
+              completedTasks: merged.change.completedTasks,
+              totalTasks: merged.change.totalTasks
+            });
+          listedCount = tallyById.size;
+          completedTasks = [...tallyById.values()].reduce(
+            (count2, entry) => count2 + entry.completedTasks,
+            0
+          );
+          totalTasks = [...tallyById.values()].reduce((count2, entry) => count2 + entry.totalTasks, 0);
           pendingSummaries = 0;
+          for (const notice of failedSourceNotices) notify("error", notice);
           if (failures.length)
             notify(
               "error",
-              `${failures.map(({ id }) => id).join(", ")} could not be read. Use Refresh to try again.`
+              `${[...new Set(failures.map(({ id }) => id))].join(", ")} could not be read. Use Refresh to try again.`
             );
           else boardRefreshedAt = Date.now();
           render();
@@ -11468,7 +12081,8 @@ Check archival prerequisites, including verification and spec synchronisation; d
             return;
           }
           pendingSummaries = 0;
-          staleIds = new Set(changes.map((change) => change.id));
+          markAllOccurrencesStale();
+          rebuildChanges();
           errorMessage = caught instanceof Error ? caught.message : "The board could not be loaded.";
           canSetup = caught instanceof ServiceRequestError && caught.code === "NO_OPENSPEC_ROOT" && caught.openspec === "absent";
           if (canSetup) {
@@ -11542,6 +12156,8 @@ Check archival prerequisites, including verification and spec synchronisation; d
         files = /* @__PURE__ */ new Map();
       }
       selectedArchived = true;
+      selectedScope = captured;
+      selectedSource = null;
       archivedDetailError = null;
       archivedUnavailable.delete(change.id);
       selectedChange = {
@@ -11592,9 +12208,9 @@ Check archival prerequisites, including verification and spec synchronisation; d
       startContent(selectedChange);
     }
     async function preparePrompt(change, captured, originatingEpoch, intent, originatingSession = sessionId, originatingSessionGeneration = sessionGeneration) {
-      const current = changes.find((item) => item.id === change.id);
+      const current = occurrenceOf(change.id, captured)?.change;
       const [workflow, destination] = intent.split(":");
-      if (!captured || scope !== captured || epoch !== originatingEpoch || sessionId !== originatingSession || sessionGeneration !== originatingSessionGeneration || unavailableIds.has(change.id) || !current || current.stage !== change.stage || !stageWorkflows(current.stage, availableWorkflows(skills)).includes(workflow) || !workflowDestinations(workflow).includes(destination))
+      if (!captured || !scopeLoaded(captured) || epoch !== originatingEpoch || sessionId !== originatingSession || sessionGeneration !== originatingSessionGeneration || unavailableIds.has(change.id) || !current || current.stage !== change.stage || !stageWorkflows(current.stage, availableWorkflows(skills)).includes(workflow) || !workflowDestinations(workflow).includes(destination))
         return;
       if (destination !== "current") {
         await runWorkflow(
@@ -11607,7 +12223,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       }
       const expectedSession = sessionId;
       const expectedSessionGeneration = sessionGeneration;
-      const currentSession = () => scope === captured && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration;
+      const currentSession = () => scopeLoaded(captured) && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration;
       try {
         await host2.compose({ text: actionPrompt(current, workflow), mode: "replace" });
         if (!currentSession()) return;
@@ -11632,9 +12248,12 @@ Check archival prerequisites, including verification and spec synchronisation; d
       const expectedSession = sessionId;
       const expectedSessionGeneration = sessionGeneration;
       const opening = projectSelection;
-      const current = (launched = false) => !disposed && scope === captured && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration && (target.kind === "project" ? launched || projectOpen && projectSelection === opening : !unavailableIds.has(target.change.id) && changes.some(
-        (item) => item.id === target.change.id && item.stage === target.change.stage && stageWorkflows(item.stage, availableWorkflows(skills)).includes(target.workflow)
-      ));
+      const current = (launched = false) => {
+        const occurrence = target.kind === "change" ? occurrenceOf(target.change.id, captured) : null;
+        return !disposed && (target.kind === "project" ? scope === captured : scopeLoaded(captured)) && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration && (target.kind === "project" ? launched || projectOpen && projectSelection === opening : !unavailableIds.has(target.change.id) && !!occurrence && occurrence.change.stage === target.change.stage && stageWorkflows(occurrence.change.stage, availableWorkflows(skills)).includes(
+          target.workflow
+        ));
+      };
       worktreePending.add(key);
       render();
       let dispatched = false;
@@ -11720,22 +12339,28 @@ Check archival prerequisites, including verification and spec synchronisation; d
     function applyContentError(state, captured, change) {
       if (!(state?.error instanceof ServiceRequestError)) return false;
       if (state.error.code === "PLANNING_CHANGED") {
+        if (!sameScopeKey(captured, scope)) return false;
         planningChanged();
         return true;
       }
       if (state.error.code === "ROOT_CHANGED") {
+        if (!sameScopeKey(captured, scope)) return false;
         invalidate();
         loadBoard();
         return true;
       }
       if (state.error.code === "CHANGE_UNAVAILABLE") {
-        (selectedArchived ? archivedUnavailable : unavailableIds).add(change);
+        if (selectedArchived) archivedUnavailable.add(change);
+        else {
+          const map = occurrences.get(change);
+          if (sameScopeKey(captured, scope) || !map || map.size <= 1) unavailableIds.add(change);
+        }
         return true;
       }
       return false;
     }
     async function saveMetadata(change, captured, originatingEpoch, opening, field2, value) {
-      if (scope !== captured || epoch !== originatingEpoch || detailOpening !== opening || selectedArchived || selectedChange?.id !== change.id || unavailableIds.has(change.id))
+      if (!scopeLoaded(captured) || !sameScopeKey(selectedScope, captured) || epoch !== originatingEpoch || detailOpening !== opening || selectedArchived || selectedChange?.id !== change.id || unavailableIds.has(change.id))
         throw new Error("The metadata context changed.");
       let result;
       let reconciled = false;
@@ -11748,10 +12373,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
           reconciled = true;
         }
       } catch (caught) {
-        if (scope === captured && epoch === originatingEpoch) {
-          if (caught instanceof ServiceRequestError && caught.code === "CHANGE_UNAVAILABLE")
-            unavailableIds.add(change.id);
-          else
+        if (scopeLoaded(captured) && epoch === originatingEpoch) {
+          if (caught instanceof ServiceRequestError && caught.code === "CHANGE_UNAVAILABLE") {
+            const map = occurrences.get(change.id);
+            if (sameScopeKey(captured, scope) || !map || map.size <= 1) unavailableIds.add(change.id);
+          } else
             applyContentError(
               { value: null, error: caught, pending: false },
               captured,
@@ -11761,9 +12387,16 @@ Check archival prerequisites, including verification and spec synchronisation; d
         }
         throw caught;
       }
-      if (scope === captured && epoch === originatingEpoch) {
-        changes = changes.map((item) => item.id === change.id ? { ...item, ...result } : item);
-        if (!selectedArchived && selectedChange?.id === change.id)
+      if (scopeLoaded(captured) && epoch === originatingEpoch) {
+        const map = occurrences.get(change.id);
+        const occurrence = map?.get(scopeKeyOf(captured));
+        if (map && occurrence)
+          map.set(scopeKeyOf(captured), {
+            ...occurrence,
+            change: { ...occurrence.change, ...result }
+          });
+        rebuildChanges();
+        if (!selectedArchived && selectedChange?.id === change.id && sameScopeKey(selectedScope, captured))
           selectedChange = { ...selectedChange, ...result };
         render();
       }
@@ -11784,12 +12417,18 @@ Check archival prerequisites, including verification and spec synchronisation; d
       const read = resources.document(captured, change.id, proposal.artifactId, proposal.selector);
       const result = read.completion ? await read.completion : read.state;
       if (result.error) throw result.error;
-      if (scope !== captured || epoch !== originatingEpoch || detailOpening !== opening)
+      if (!scopeLoaded(captured) || !sameScopeKey(selectedScope, captured) || epoch !== originatingEpoch || detailOpening !== opening)
         throw new Error("The metadata context changed.");
       const prompt = JSON.stringify({
         proposal: result.value,
         goal: change.goal,
-        existingLabels: [...new Set([...changes, ...archived].flatMap((item) => item.affectedAreas))]
+        existingLabels: [
+          ...new Set(
+            [...changes.map((item) => item.change), ...archived].flatMap(
+              (item) => item.affectedAreas
+            )
+          )
+        ]
       });
       if (prompt.length > 64e3)
         throw new Error("The proposal is too large for metadata generation.");
@@ -11828,8 +12467,9 @@ Check archival prerequisites, including verification and spec synchronisation; d
       return saveMetadata(change, captured, originatingEpoch, opening, field2, value);
     }
     function readTasks(retry = false) {
-      if (!scope || !selectedChange || unavailableIds.has(selectedChange.id)) return;
-      const captured = scope;
+      if (!selectedScope || !selectedChange || detailUnavailableState(selectedChange.id)) return;
+      if (!scopeLoaded(selectedScope)) return;
+      const captured = selectedScope;
       const change = selectedChange.id;
       const opening = detailOpening;
       const generation = readGeneration;
@@ -11842,17 +12482,18 @@ Check archival prerequisites, including verification and spec synchronisation; d
       render();
       if (read.completion)
         void read.completion.then((result) => {
-          if (scope !== captured || selectedChange?.id !== change || detailOpening !== opening || readGeneration !== generation || unavailableIds.has(change))
+          if (!sameScopeKey(selectedScope, captured) || !scopeLoaded(captured) || selectedChange?.id !== change || detailOpening !== opening || readGeneration !== generation || unavailableIds.has(change))
             return;
-          if (applyContentError(result, captured, change) && scope !== captured) return;
+          if (applyContentError(result, captured, change) && !sameScopeKey(selectedScope, captured))
+            return;
           taskState = result;
           render();
         });
     }
     function readFile(artifact, selector, retry = false) {
-      if (!scope || !selectedChange || (selectedArchived ? archivedUnavailable : unavailableIds).has(selectedChange.id))
+      if (!selectedScope || !selectedChange || !scopeLoaded(selectedScope) || detailUnavailableState(selectedChange.id))
         return null;
-      const captured = scope;
+      const captured = selectedScope;
       const change = selectedChange.id;
       const generation = readGeneration;
       const opening = detailOpening;
@@ -11872,16 +12513,17 @@ Check archival prerequisites, including verification and spec synchronisation; d
       render();
       if (read.completion)
         void read.completion.then((result) => {
-          if (scope !== captured || selectedChange?.id !== change || readGeneration !== generation || detailOpening !== opening || (selectedArchived ? archivedUnavailable : unavailableIds).has(change))
+          if (!sameScopeKey(selectedScope, captured) || !scopeLoaded(captured) || selectedChange?.id !== change || readGeneration !== generation || detailOpening !== opening || (selectedArchived ? archivedUnavailable : unavailableIds).has(change))
             return;
-          if (applyContentError(result, captured, change) && scope !== captured) return;
+          if (applyContentError(result, captured, change) && !sameScopeKey(selectedScope, captured))
+            return;
           files.set(key, result);
           render();
         });
       return read.completion;
     }
     function selectArtifact(artifact) {
-      if (!selectedChange || !scope) return;
+      if (!selectedChange || !selectedScope) return;
       selectedArtifact = artifact;
       selection2++;
       if (!selectedArchived && taskArtifact(selectedChange) === artifact) {
@@ -11893,11 +12535,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
       render();
     }
     function startContent(change) {
-      if (!scope || selectedChange?.id !== change.id) return;
-      const captured = scope;
+      if (!selectedScope || selectedChange?.id !== change.id) return;
+      const captured = selectedScope;
       const opening = ++detailOpening;
       const generation = readGeneration;
-      const current = () => scope === captured && selectedChange?.id === change.id && detailOpening === opening && readGeneration === generation && !(selectedArchived ? archivedUnavailable : unavailableIds).has(change.id);
+      const current = () => sameScopeKey(selectedScope, captured) && scopeLoaded(captured) && selectedChange?.id === change.id && detailOpening === opening && readGeneration === generation && !detailUnavailableState(change.id);
       const documents = change.documents ?? [];
       files = new Map(
         documents.filter((item) => item.artifactId !== "tasks").map((item) => [
@@ -11910,11 +12552,13 @@ Check archival prerequisites, including verification and spec synchronisation; d
         ])
       );
       taskState = selectedArchived ? null : resources.taskState(captured, change.id);
-      if (applyContentError(taskState, captured, change.id) && scope !== captured) return;
+      if (applyContentError(taskState, captured, change.id) && !sameScopeKey(selectedScope, captured))
+        return;
       for (const state of files.values())
-        if (applyContentError(state, captured, change.id) && scope !== captured) return;
+        if (applyContentError(state, captured, change.id) && !sameScopeKey(selectedScope, captured))
+          return;
       render();
-      if ((selectedArchived ? archivedUnavailable : unavailableIds).has(change.id)) return;
+      if (detailUnavailableState(change.id)) return;
       if (!selectedArchived) readTasks();
       const groups = change.artifacts.filter((item) => selectedArchived || item.id !== "tasks");
       const standard = groups.every((item) => ["proposal", "specs", "design"].includes(item.id));
@@ -11930,23 +12574,27 @@ Check archival prerequisites, including verification and spec synchronisation; d
         }
       })();
     }
-    function openDetail(change, captured, originatingEpoch) {
-      if (!captured || scope !== captured || epoch !== originatingEpoch || unavailableIds.has(change.id) || !changes.some((item) => item.id === change.id))
+    function openDetail(change, targetScope, targetSource, originatingEpoch) {
+      if (!targetScope || epoch !== originatingEpoch || unavailableIds.has(change.id) || !scopeLoaded(targetScope))
         return;
+      const occurrence = occurrenceOf(change.id, targetScope);
+      if (!occurrence) return;
       if (projectOpen) {
         projectOpen = false;
         projectSelection++;
       }
-      selectedChange = change;
+      selectedChange = occurrence.change;
+      selectedScope = targetScope;
+      selectedSource = sourceForScope(targetScope) ?? targetSource;
       selectedArchived = false;
       boardScroll = boardView.scrollTop;
       selectedArtifact = "";
       render();
-      const first = change.artifacts.find(
-        (item) => item.id !== taskArtifact(change) && change.documents?.some((document2) => document2.artifactId === item.id)
+      const first = occurrence.change.artifacts.find(
+        (item) => item.id !== taskArtifact(occurrence.change) && occurrence.change.documents?.some((document2) => document2.artifactId === item.id)
       );
-      selectArtifact(first?.id ?? change.artifacts[0]?.id ?? "");
-      startContent(change);
+      selectArtifact(first?.id ?? occurrence.change.artifacts[0]?.id ?? "");
+      startContent(occurrence.change);
       queueMicrotask(
         () => appRoot.querySelector(".detail .header-back button")?.focus()
       );
@@ -11970,7 +12618,14 @@ Check archival prerequisites, including verification and spec synchronisation; d
       }
     }
     function canArchive() {
-      return !!scope && !loading && !archivePending && changes.some((change) => change.stage === "complete" && !unavailableIds.has(change.id));
+      if (!scope || loading || archivePending) return false;
+      const currentKey = scopeKeyOf(scope);
+      for (const [id, map] of occurrences) {
+        const occurrence = map.get(currentKey);
+        if (occurrence && occurrence.change.stage === "complete" && !unavailableIds.has(id))
+          return true;
+      }
+      return false;
     }
     async function startArchive() {
       if (!canArchive()) return;
@@ -12071,9 +12726,9 @@ Check archival prerequisites, including verification and spec synchronisation; d
     }
     const deleteView = mountDeleteDialog(appRoot, client, {
       notify,
-      current: () => selectedChange && scope && !selectedArchived ? { scope, epoch, selection: selection2, name: selectedChange.id } : null,
+      current: () => selectedChange && selectedScope && !selectedArchived && !detailUnavailableState(selectedChange.id) ? { scope: selectedScope, epoch, selection: selection2, name: selectedChange.id } : null,
       removed: (attempt) => {
-        if (scope !== attempt.scope || epoch !== attempt.epoch || selectedChange?.id !== attempt.name)
+        if (epoch !== attempt.epoch || selectedChange?.id !== attempt.name || !sameScopeKey(selectedScope, attempt.scope) || !scopeLoaded(attempt.scope))
           return;
         boardOperation++;
         boardActive = false;
@@ -12081,12 +12736,19 @@ Check archival prerequisites, including verification and spec synchronisation; d
         pendingSummaries = 0;
         selection2++;
         detailOpening++;
-        selectedChange = null;
-        changes = changes.filter((change) => change.id !== attempt.name);
-        unavailableIds.add(attempt.name);
-        staleIds.delete(attempt.name);
-        failures = failures.filter((item) => item.id !== attempt.name);
+        deleteOccurrence(attempt.name, attempt.scope);
         resources.invalidateChange(attempt.scope, attempt.name);
+        if (!occurrences.has(attempt.name)) {
+          unavailableIds.add(attempt.name);
+          staleIds.delete(attempt.name);
+        }
+        failures = failures.filter(
+          (item) => !(item.id === attempt.name && sameScopeKey(item.scope, attempt.scope))
+        );
+        selectedChange = null;
+        selectedScope = null;
+        selectedSource = null;
+        rebuildChanges();
         render();
         loadBoard(true, true);
         queueMicrotask(focusBoard);
@@ -12122,14 +12784,16 @@ Check archival prerequisites, including verification and spec synchronisation; d
       },
       refresh: () => loadBoard(true),
       delete: () => {
-        if (scope && selectedChange && !selectedArchived && !unavailableIds.has(selectedChange.id))
-          deleteView.open({ scope, epoch, selection: selection2, name: selectedChange.id });
+        if (selectedScope && selectedChange && !selectedArchived && !detailUnavailableState(selectedChange.id))
+          deleteView.open({ scope: selectedScope, epoch, selection: selection2, name: selectedChange.id });
       },
       close: () => {
         const name = selectedChange?.id;
         selection2++;
         detailOpening++;
         selectedChange = null;
+        selectedScope = null;
+        selectedSource = null;
         render();
         requestAnimationFrame(() => {
           boardView.scrollTop = boardScroll;
@@ -12150,7 +12814,8 @@ Check archival prerequisites, including verification and spec synchronisation; d
         render();
       },
       action: (intent) => {
-        if (selectedChange) void preparePrompt(selectedChange, scope, epoch, intent);
+        if (selectedChange && selectedScope)
+          void preparePrompt(selectedChange, selectedScope, epoch, intent);
       }
     });
     const projectView = mountProjectView(appRoot, client, resources, {
@@ -12198,11 +12863,20 @@ Check archival prerequisites, including verification and spec synchronisation; d
         pendingProjectItem = null;
         if (item.directory === captured.directory && item.root === captured.root && item.planning === captured.planning) {
           selectedChange = null;
+          selectedScope = null;
+          selectedSource = null;
           projectOpen = true;
           projectSelection++;
         }
       }
       const detailChange = selectedChange;
+      const detailScope = selectedScope;
+      const detailSource = selectedArchived ? null : selectedSource;
+      const currentSourceKey = scope ? scopeKeyOf(scope) : null;
+      const filterContext = currentSourceKey ? JSON.stringify([
+        currentSourceKey,
+        ...sources.map((item) => scopeKeyOf(item.scope)).filter((key) => key !== currentSourceKey).sort()
+      ]) : null;
       createView.update();
       deleteView.update();
       archiveView.update();
@@ -12238,7 +12912,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
         archivePending,
         search,
         labelFilter,
-        filterContext: scope ? JSON.stringify([scope.directory, scope.root, scope.planning]) : null,
+        filterContext,
         listedCount,
         completedTasks,
         totalTasks,
@@ -12246,22 +12920,25 @@ Check archival prerequisites, including verification and spec synchronisation; d
         loading,
         settled,
         refreshedAt: boardRefreshedAt,
-        cards: changes.map((change) => ({
-          change,
-          stale: staleIds.has(change.id),
-          unavailable: unavailableIds.has(change.id),
-          pending: !!captured && worktreePending.has(worktreeKey(captured, change.id)),
-          activity: activity.forChange(change.id),
+        cards: changes.map((merged) => ({
+          change: merged.change,
+          source: merged.source,
+          stale: staleIds.has(merged.id),
+          unavailable: unavailableIds.has(merged.id),
+          pending: worktreePending.has(worktreeKey(merged.scope, merged.id)),
+          activity: activity.forChange(
+            merged.id,
+            merged.occurrences.map((item) => item.scope)
+          ),
           openSession: (id) => void host2.openSession(id).catch(() => {
           }),
-          open: () => openDetail(
-            changes.find((item) => item.id === change.id) ?? change,
-            captured,
-            originatingEpoch
-          ),
+          open: () => {
+            const latest = changes.find((item) => item.id === merged.id);
+            if (latest) openDetail(latest.change, latest.scope, latest.source, originatingEpoch);
+          },
           action: (intent) => void preparePrompt(
-            change,
-            captured,
+            merged.change,
+            merged.scope,
             originatingEpoch,
             intent,
             originatingSession,
@@ -12295,49 +12972,67 @@ Check archival prerequisites, including verification and spec synchronisation; d
       detailView.update(
         selectedChange ? {
           change: selectedChange,
+          source: detailSource,
           selectedArtifact,
           activeView,
           files,
           tasks: taskState,
-          unavailable: (selectedArchived ? archivedUnavailable : unavailableIds).has(
-            selectedChange.id
-          ),
-          pending: !!captured && worktreePending.has(worktreeKey(captured, selectedChange.id)),
+          unavailable: detailUnavailableState(selectedChange.id),
+          pending: !!detailScope && worktreePending.has(worktreeKey(detailScope, selectedChange.id)),
           loading,
-          refreshedAt: refreshedAt.get(`${selectedArchived ? "archived:" : ""}${selectedChange.id}`) ?? null,
+          refreshedAt: selectedArchived ? refreshedAt.get(`archived:${selectedChange.id}`) ?? null : detailScope ? refreshedAt.get(occurrenceKey(detailScope, selectedChange.id)) ?? null : null,
           archived: selectedArchived,
           available: availableWorkflows(skills),
-          activity: activity.forChange(selectedChange.id),
+          activity: activity.forChange(
+            selectedChange.id,
+            selectedArchived ? [] : detailScope ? [detailScope] : []
+          ),
           openSession: (id) => void host2.openSession(id).catch(() => {
           }),
           metadata: {
-            key: JSON.stringify([captured, selectedArchived, selectedChange.id]),
+            key: JSON.stringify([
+              detailScope ? scopeKeyOf(detailScope) : null,
+              selectedArchived,
+              selectedChange.id
+            ]),
             goal: selectedChange.goal,
             affectedAreas: selectedChange.affectedAreas,
             readOnly: selectedArchived,
-            disabled: unavailableIds.has(selectedChange.id),
+            disabled: detailUnavailableState(selectedChange.id),
             canGenerate: !!selectedChange.documents?.some(
               (item) => item.artifactId === "proposal"
             ),
             suggestions: [
-              ...new Set([...changes, ...archived].flatMap((item) => item.affectedAreas))
+              ...new Set(
+                [...changes.map((item) => item.change), ...archived].flatMap(
+                  (item) => item.affectedAreas
+                )
+              )
             ].sort(),
             save: (field2, value) => saveMetadata(
               detailChange,
-              captured,
+              detailScope,
               originatingEpoch,
               detailOpening,
               field2,
               value
             ),
-            generate: (field2) => generateMetadata(detailChange, captured, originatingEpoch, detailOpening, field2)
+            generate: (field2) => generateMetadata(
+              detailChange,
+              detailScope,
+              originatingEpoch,
+              detailOpening,
+              field2
+            )
           },
-          refreshError: selectedArchived ? archivedDetailError : errorMessage ?? failures.find((item) => item.id === selectedChange?.id)?.error ?? null,
+          refreshError: selectedArchived ? archivedDetailError : (detailScope && sameScopeKey(detailScope, scope) ? errorMessage : null) ?? (detailScope ? failures.find(
+            (item) => item.id === selectedChange?.id && sameScopeKey(item.scope, detailScope)
+          )?.error : null) ?? (detailScope ? sourceFailures.get(scopeKeyOf(detailScope)) ?? null : null),
           primaryAction: (intent) => {
-            if (detailChange)
+            if (detailChange && detailScope)
               void preparePrompt(
                 detailChange,
-                captured,
+                detailScope,
                 originatingEpoch,
                 intent,
                 originatingSession,
@@ -12449,10 +13144,22 @@ Check archival prerequisites, including verification and spec synchronisation; d
         if (seenRequests.size > 32) seenRequests.delete(seenRequests.values().next().value);
         if (request.action === "create") createView.open();
         else {
-          const change = changes.find((item) => item.id === request.change);
-          if (!change || staleIds.has(change.id) || unavailableIds.has(change.id))
+          const merged = changes.find((item) => item.id === request.change);
+          const requestKey = scopeKeyOf({
+            directory: request.directory,
+            root: request.root,
+            planning: request.planning
+          });
+          const requestScope = sources.find((item) => scopeKeyOf(item.scope) === requestKey)?.scope;
+          const occurrence = requestScope ? occurrenceOf(request.change, requestScope) : void 0;
+          if (!merged || !requestScope || !occurrence || staleIds.has(merged.id) || unavailableIds.has(merged.id))
             throw new Error("This change is unavailable or stale. Refresh before opening it.");
-          openDetail(change, captured, generation);
+          openDetail(
+            occurrence.change,
+            requestScope,
+            sourceForScope(requestScope) ?? occurrence.source,
+            generation
+          );
         }
       } catch (caught) {
         if (valid())

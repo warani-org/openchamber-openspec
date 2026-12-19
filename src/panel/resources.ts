@@ -16,14 +16,14 @@ export function createResources(
 ) {
   const maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
   const cache = new Map<string, Entry<unknown>>();
-  let context: Scope | null = null;
+  let contexts: string[] = [];
   let generation = 0;
   let bytes = 0;
   let disposed = false;
   const scopeKey = (scope: Scope) => JSON.stringify([scope.directory, scope.root, scope.planning]);
   const keyFor = (scope: Scope, change: string, kind: string, artifact = "", selector = "") =>
     JSON.stringify([scope.directory, scope.root, scope.planning, change, kind, artifact, selector]);
-  const active = (scope: Scope) => !disposed && !!context && scopeKey(context) === scopeKey(scope);
+  const active = (scope: Scope) => !disposed && contexts.includes(scopeKey(scope));
   const state = <T>(entry: Entry<T>): ReadState<T> => ({
     value: entry.value,
     pending: entry.pending !== null,
@@ -34,10 +34,13 @@ export function createResources(
     cache.clear();
     bytes = 0;
   }
-  function setContext(scope: Scope | null) {
-    if (context && scope && scopeKey(context) === scopeKey(scope)) return;
+  function setContext(scopes: Scope | readonly Scope[] | null) {
+    const list = scopes ? (Array.isArray(scopes) ? scopes : [scopes as Scope]) : [];
+    const next = [...new Set(list.map(scopeKey))].sort();
+    if (next.length === contexts.length && next.every((key, index) => key === contexts[index]))
+      return;
     refresh();
-    context = scope;
+    contexts = next;
   }
   function read<T>(scope: Scope, key: string, load: () => Promise<T>, retry = false): Read<T> {
     if (!active(scope))

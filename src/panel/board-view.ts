@@ -1,6 +1,12 @@
-import { mountButton, mountMenu, mountProgress, mountSearchField } from "@openchamber/sdk/ui";
-import type { DerivedChange } from "../model.js";
-import { stages, type Workflow } from "./workflow.js";
+import {
+  mountBadge,
+  mountButton,
+  mountMenu,
+  mountProgress,
+  mountSearchField,
+} from "@openchamber/sdk/ui";
+import type { ChangeSource, DerivedChange } from "../model.js";
+import { boardSections, type Workflow } from "./workflow.js";
 import { mountPrimaryAction } from "./primary-action.js";
 import { mountHelpButton } from "./help-button.js";
 import { addButtonIcon } from "./button-icon.js";
@@ -16,6 +22,7 @@ import { mountLabelFilter, type LabelFilter } from "./label-filter.js";
 
 export type BoardCard = {
   change: DerivedChange;
+  source?: ChangeSource;
   stale: boolean;
   unavailable: boolean;
   open: () => void;
@@ -212,7 +219,7 @@ export function mountBoardView(
     "Select an OpenChamber project or worktree to view its OpenSpec changes.";
   const board = document.createElement("section");
   board.className = "board";
-  const sections = [...stages, { id: "archived", label: "Archived", action: "" }].map((stage) => {
+  const sections = boardSections.map((stage) => {
     const section = document.createElement("section");
     section.className = "stage";
     const label = document.createElement("h2");
@@ -241,6 +248,12 @@ export function mountBoardView(
       node: HTMLElement;
       titleRow: HTMLElement;
       identity: HTMLElement;
+      preview: HTMLElement;
+      sourceRoot: HTMLElement;
+      sourceBadge: ReturnType<typeof mountBadge>;
+      sourceLabel: string;
+      tooltipText: string;
+      areasGroup: HTMLElement;
       title: HTMLButtonElement;
       titleText: HTMLElement;
       taskCount: HTMLElement;
@@ -257,6 +270,8 @@ export function mountBoardView(
       activity: ReturnType<typeof mountActivity>;
     }
   >();
+  let disposed = false;
+  let badgeFrame = 0;
   function paintProgress(entry: typeof cards extends Map<string, infer Entry> ? Entry : never) {
     const change = entry.current.change;
     const artifacts =
@@ -305,10 +320,78 @@ export function mountBoardView(
     } else
       candidate.closest(".change-card")?.querySelector<HTMLButtonElement>(".card-main")?.focus();
   };
+  function paintTitleDescription(
+    entry: typeof cards extends Map<string, infer Entry> ? Entry : never,
+  ) {
+    const change = entry.current.change;
+    const completion = change.totalTasks
+      ? `${change.completedTasks} of ${change.totalTasks} tasks complete`
+      : "No tasks";
+    const source = entry.current.archived ? null : (entry.current.source ?? null);
+    let description = completion;
+    if (source && entry.sourceRoot.hidden) description += `. Source: ${source.label}`;
+    if (!entry.status.hidden) description += `. ${entry.status.textContent}`;
+    if (entry.title.getAttribute("aria-description") !== description)
+      entry.title.setAttribute("aria-description", description);
+    const tip = source && entry.sourceRoot.hidden ? `Source: ${source.label}` : "";
+    if (entry.tooltipText !== tip) {
+      entry.tooltipText = tip;
+      if (tip) tooltip(entry.title, tip);
+      else {
+        entry.title.removeAttribute("data-tooltip");
+        entry.title.removeAttribute("title");
+      }
+    }
+  }
+  function reconcileSource(entry: typeof cards extends Map<string, infer Entry> ? Entry : never) {
+    const source = entry.current.archived ? null : (entry.current.source ?? null);
+    const labelsExist = entry.current.change.affectedAreas.length > 0;
+    if (!source) {
+      entry.sourceRoot.hidden = true;
+    } else {
+      if (entry.sourceLabel !== source.label) {
+        entry.sourceLabel = source.label;
+        entry.sourceBadge.update({ label: source.label, tone: "neutral" });
+      }
+      if (presentation === "list") {
+        entry.preview.hidden = false;
+        entry.sourceRoot.hidden = false;
+        const width = entry.sourceRoot.getBoundingClientRect().width;
+        const available = entry.preview.getBoundingClientRect().width;
+        entry.sourceRoot.hidden = available <= 0 || width > available;
+      } else entry.sourceRoot.hidden = false;
+    }
+    if (presentation === "list") {
+      const sourceVisible = !!source && !entry.sourceRoot.hidden;
+      entry.preview.hidden = !sourceVisible && (source ? true : !labelsExist);
+    } else {
+      entry.preview.hidden = true;
+    }
+    paintTitleDescription(entry);
+  }
+  const reconcileBadges = () => {
+    for (const entry of cards.values()) reconcileSource(entry);
+  };
+  const scheduleBadges = () => {
+    if (badgeFrame || disposed) return;
+    badgeFrame = requestAnimationFrame(() => {
+      badgeFrame = 0;
+      if (!disposed) reconcileBadges();
+    });
+  };
+  const typography = new MutationObserver(scheduleBadges);
+  typography.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["style", "class"],
+  });
+  const fontsChanged = () => scheduleBadges();
+  void document.fonts.ready.then(fontsChanged);
+  document.fonts.addEventListener("loadingdone", fontsChanged);
   const resized = () => {
     for (const entry of cards.values()) {
       paintProgress(entry);
       entry.action.reconcileLayout();
+      reconcileSource(entry);
     }
     search.update({
       value: searchValue,
@@ -345,9 +428,13 @@ export function mountBoardView(
       title.addEventListener("click", () => cards.get(cardKey)?.current.open());
       const status = document.createElement("span");
       status.className = "stale-label";
+      const sourceRoot = document.createElement("span");
+      sourceRoot.className = "source-badge";
+      sourceRoot.hidden = true;
+      const sourceBadge = mountBadge(sourceRoot, { label: "", tone: "neutral" });
       const titleRow = document.createElement("div");
       titleRow.className = "card-title-row title-name-row";
-      titleRow.append(title);
+      titleRow.append(title, sourceRoot);
       const activity = mountActivity(
         titleRow,
         (id) => cards.get(cardKey)?.current.openSession?.(id),
@@ -356,6 +443,9 @@ export function mountBoardView(
       titleRow.prepend(titleRow.querySelector(".session-activity")!);
       const identity = document.createElement("div");
       identity.className = "list-identity";
+      const preview = document.createElement("div");
+      preview.className = "list-preview";
+      preview.hidden = true;
       node.append(titleRow, identity);
       const goal = document.createElement("p");
       goal.className = "card-goal";
@@ -364,6 +454,7 @@ export function mountBoardView(
       lower.className = "card-lower";
       node.append(lower);
       const areas = mountAreaBadges(lower, { compact: true });
+      const areasGroup = lower.querySelector<HTMLElement>(".affected-areas")!;
       const footer = document.createElement("div");
       footer.className = "card-footer";
       footer.append(progressRoot, actionRoot);
@@ -372,6 +463,12 @@ export function mountBoardView(
         node,
         titleRow,
         identity,
+        preview,
+        sourceRoot,
+        sourceBadge,
+        sourceLabel: "",
+        tooltipText: "",
+        areasGroup,
         title,
         titleText,
         taskCount,
@@ -390,12 +487,19 @@ export function mountBoardView(
       cards.set(cardKey, entry);
     }
     entry.current = item;
-    const nameParent = presentation === "list" ? entry.identity : entry.titleRow;
-    if (entry.title.parentElement !== nameParent) {
-      const labels = entry.node.querySelector(".affected-areas")!;
-      nameParent.append(entry.title);
-      if (presentation === "list") entry.identity.append(labels);
-      else entry.lower.prepend(labels);
+    if (presentation === "list") {
+      if (entry.title.parentElement !== entry.identity) entry.identity.append(entry.title);
+      if (entry.preview.parentElement !== entry.identity) entry.identity.append(entry.preview);
+      if (entry.sourceRoot.parentElement !== entry.preview) entry.preview.append(entry.sourceRoot);
+      if (entry.areasGroup.parentElement !== entry.preview) entry.preview.append(entry.areasGroup);
+      entry.preview.hidden =
+        !(item.archived ? false : item.source) && !item.change.affectedAreas.length;
+    } else {
+      if (entry.title.parentElement !== entry.titleRow) entry.titleRow.append(entry.title);
+      if (entry.sourceRoot.parentElement !== entry.titleRow)
+        entry.titleRow.append(entry.sourceRoot);
+      if (entry.areasGroup.parentElement !== entry.lower) entry.lower.prepend(entry.areasGroup);
+      entry.preview.hidden = true;
     }
     entry.node.classList.toggle("archived", !!item.archived);
     entry.node.classList.toggle("has-labels", !!item.change.affectedAreas.length);
@@ -406,10 +510,6 @@ export function mountBoardView(
       ? `${change.completedTasks} of ${change.totalTasks}`
       : "No tasks";
     entry.taskCount.textContent = completion;
-    entry.title.setAttribute(
-      "aria-description",
-      change.totalTasks ? `${completion} tasks complete` : completion,
-    );
     if (entry.titleText.textContent !== change.id) entry.titleText.textContent = change.id;
     entry.areas.update(change.affectedAreas);
     entry.goal.textContent = change.goal ?? "";
@@ -436,11 +536,18 @@ export function mountBoardView(
     if (item.unavailable) entry.status.textContent = `${change.id} is no longer available.`;
     else if (item.stale)
       entry.status.textContent = `${change.id} is stale; latest summary unavailable.`;
-    if (!entry.status.hidden)
-      entry.title.setAttribute(
-        "aria-description",
-        `${entry.title.getAttribute("aria-description")}. ${entry.status.textContent}`,
-      );
+    const source = item.archived ? null : (item.source ?? null);
+    if (!source) {
+      entry.sourceLabel = "";
+      entry.sourceRoot.hidden = true;
+    } else {
+      if (entry.sourceLabel !== source.label) {
+        entry.sourceLabel = source.label;
+        entry.sourceBadge.update({ label: source.label, tone: "neutral" });
+      }
+      if (presentation !== "list") entry.sourceRoot.hidden = false;
+    }
+    paintTitleDescription(entry);
     return entry.node;
   }
   let currentAvailable: ReadonlySet<Workflow> | null = null;
@@ -508,6 +615,7 @@ export function mountBoardView(
         entry.action.dispose();
         entry.progress.dispose();
         entry.areas.dispose();
+        entry.sourceBadge.dispose();
         entry.activity.dispose();
         entry.node.remove();
         cards.delete(id);
@@ -543,7 +651,9 @@ export function mountBoardView(
           stage.id === "archived" ? (state.archiveError ? [] : (state.archived ?? [])) : state.cards
         )
           .filter(
-            (item) => (stage.id === "archived" || item.change.stage === stage.id) && matches(item),
+            (item) =>
+              (stage.id === "archived" || stage.stages.includes(item.change.stage)) &&
+              matches(item),
           )
           .sort((a, b) => (a.change.id < b.change.id ? -1 : a.change.id > b.change.id ? 1 : 0));
         disclosureHandle.update({ label: `${stage.label} ${matching.length}` });
@@ -588,8 +698,13 @@ export function mountBoardView(
         focused.focus({ preventScroll: true });
       restoreVisibleFocus(focused);
       for (const entry of cards.values()) entry.action.reconcileLayout();
+      scheduleBadges();
     },
     dispose() {
+      disposed = true;
+      cancelAnimationFrame(badgeFrame);
+      typography.disconnect();
+      document.fonts.removeEventListener("loadingdone", fontsChanged);
       main.removeEventListener("focusin", rememberFocus);
       main.removeEventListener("focusout", forgetFocus);
       window.removeEventListener("resize", resized);
@@ -598,6 +713,7 @@ export function mountBoardView(
         entry.action.dispose();
         entry.progress.dispose();
         entry.areas.dispose();
+        entry.sourceBadge.dispose();
         entry.activity.dispose();
       }
       cards.clear();

@@ -289,6 +289,28 @@
         grid-column: 2;
         grid-row: 1;
       }
+      [data-presentation="list"] .list-identity:has(> .list-preview[hidden]) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      [data-presentation="list"] .list-preview {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        overflow: hidden;
+        grid-column: 2;
+        grid-row: 1;
+        margin-inline-start: min(8px, 100%);
+      }
+      [data-presentation="list"] .list-preview .source-badge {
+        max-width: none;
+      }
+      [data-presentation="list"] .list-preview .source-badge .oc-sdk-badge {
+        max-width: none;
+        overflow: visible;
+        text-overflow: clip;
+        white-space: nowrap;
+      }
       [data-presentation="list"] .card-main {
         display: flex;
         align-items: center;
@@ -308,9 +330,9 @@
       }
       [data-presentation="list"] .affected-areas {
         display: flex;
-        grid-column: 2;
-        grid-row: 1;
-        margin-inline-start: min(8px, 100%);
+        flex: 1 1 0;
+        min-width: 0;
+        margin-inline-start: 0;
         overflow: hidden;
       }
       [data-presentation="list"] .card-footer {
@@ -398,6 +420,40 @@
       }
       .card-title-row {
         line-height: 1.4;
+      }
+      .source-badge {
+        display: inline-flex;
+        align-items: center;
+        flex: none;
+        min-width: 0;
+      }
+      .source-badge .oc-sdk-badge {
+        white-space: nowrap;
+      }
+      .card-title-row > .source-badge {
+        min-width: 0;
+        max-width: 50%;
+      }
+      .card-title-row > .source-badge .oc-sdk-badge {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .detail-badges {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+        min-width: 0;
+        max-width: 100%;
+      }
+      .detail-badges .source-badge {
+        min-width: 0;
+      }
+      .detail-badges .source-badge .oc-sdk-badge {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .card-title-text,
       .card-goal {

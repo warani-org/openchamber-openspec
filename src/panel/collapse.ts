@@ -2,8 +2,7 @@ import type { HostClient } from "@openchamber/sdk";
 
 export type CollapseState = Record<string, boolean>;
 export const collapseDefaults = (): CollapseState => ({
-  planning: false,
-  ready: false,
+  todo: false,
   progress: false,
   complete: false,
   archived: true,

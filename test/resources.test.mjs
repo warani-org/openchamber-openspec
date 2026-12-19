@@ -106,3 +106,60 @@ test("planning identity replacement discards late reads even with identical dire
   assert.equal(reads, 2);
   resources.dispose();
 });
+
+test("multiple source scopes read independently and leave together when the set changes", async () => {
+  const calls = [];
+  const waiting = deferred();
+  const resources = createResources({
+    tasks: async (readScope, change) => {
+      calls.push(["tasks", readScope.directory, change]);
+      return [{ id: "1", description: readScope.directory, done: false }];
+    },
+    document: async (readScope, change, artifact, selector) => {
+      calls.push(["document", readScope.directory, change, selector]);
+      if (selector === "held") return waiting.promise;
+      return `${readScope.directory}:${selector}`;
+    },
+  });
+  resources.setContext([scope, other]);
+  const first = resources.document(scope, "change", "proposal", "proposal.md");
+  const second = resources.document(other, "change", "proposal", "proposal.md");
+  assert.deepEqual((await first.completion).value, "/workspace:proposal.md");
+  assert.deepEqual((await second.completion).value, "/other:proposal.md");
+  assert.equal(resources.document(scope, "change", "proposal", "proposal.md").completion, null);
+  assert.equal(resources.document(other, "change", "proposal", "proposal.md").completion, null);
+  assert.equal(resources.taskState(scope, "change"), null);
+  assert.equal(resources.taskState(other, "change"), null);
+  await resources.tasks(other, "change").completion;
+  assert.equal(resources.taskState(other, "change").value[0].description, "/other");
+
+  const held = resources.document(scope, "change", "proposal", "held");
+  resources.setContext([scope]);
+  waiting.resolve("late");
+  assert.equal((await held.completion).value, null);
+  assert.equal(
+    resources.document(other, "change", "proposal", "proposal.md").state.error.message,
+    "OpenSpec context changed.",
+  );
+  assert.equal(resources.document(scope, "change", "proposal", "proposal.md").state.value, null);
+  resources.dispose();
+});
+
+test("multiple source scopes share one retained read budget", async () => {
+  const resources = createResources(
+    {
+      tasks: async () => [],
+      document: async (_scope, _change, _artifact, selector) => selector,
+    },
+    { maxBytes: 16 },
+  );
+  resources.setContext([scope, other]);
+  await resources.document(scope, "change", "specs", "first").completion;
+  await resources.document(other, "change", "specs", "second").completion;
+  const overflow = await resources.document(other, "change", "specs", "third-document").completion;
+  assert.match(overflow.error.message, /Refresh/);
+  assert.equal(overflow.value, null);
+  assert.equal(resources.document(scope, "change", "specs", "first").state.value, "first");
+  assert.equal(resources.document(other, "change", "specs", "second").state.value, "second");
+  resources.dispose();
+});

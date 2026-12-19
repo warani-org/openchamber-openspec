@@ -878,3 +878,267 @@ for (const shared of [false, true])
       }
     });
   });
+
+test("aggregated board merges a ready worktree checkout through the real CLI and reads its detail", async (t) => {
+  await withProjects(async (main, worktree) => {
+    const change = "episode-voices";
+    await fixtureChange(main, change, "Main checkout goal");
+    await fixtureChange(worktree, change, "Worktree checkout goal");
+    const taskLines = (checked) =>
+      "# Tasks\n\n" +
+      Array.from(
+        { length: 16 },
+        (_, index) => `- [${checked ? "x" : " "}] ${index + 1}.1 Task ${index + 1}\n`,
+      ).join("");
+    for (const [directoryRoot, checked, proposalText] of [
+      [main, false, "Main proposal content"],
+      [worktree, true, "Worktree proposal content"],
+    ]) {
+      const changeDirectory = join(directoryRoot, "openspec", "changes", change);
+      await writeFile(join(changeDirectory, "tasks.md"), taskLines(checked));
+      await writeFile(join(changeDirectory, "proposal.md"), `# Proposal\n\n${proposalText}\n`);
+      await writeFile(join(changeDirectory, "design.md"), "# Design\n");
+      await mkdir(join(changeDirectory, "specs", "first"), { recursive: true });
+      await writeFile(join(changeDirectory, "specs", "first", "spec.md"), "# Episode voices\n");
+    }
+    let livePage;
+    const service = createOpenSpecService(
+      "aggregate-token",
+      async (cwd, args, remaining, options) => {
+        if (args[0] === "config" && args[1] === "set") return { ok: true, value: {} };
+        if (args[0] === "config")
+          return {
+            ok: true,
+            value: {
+              profile: "custom",
+              workflows: ["propose", "explore", "apply", "update", "verify", "archive"],
+            },
+          };
+        return runOpenSpec(cwd, args, remaining, options);
+      },
+      {
+        notify: async (topic, data) => {
+          if (livePage)
+            await livePage.evaluate(({ topic, data }) => window.__serviceEvent(topic, data), {
+              topic,
+              data,
+            });
+        },
+      },
+    );
+    let host;
+    let browser;
+    const errors = [];
+    try {
+      const serviceUrl = await listen(service);
+      const [index, panel] = await Promise.all([
+        readFile(new URL("../panel/index.html", import.meta.url)),
+        readFile(new URL("../panel/main.js", import.meta.url)),
+      ]);
+      const ready = {
+        directory: main,
+        session: { id: "aggregate-session", title: "Aggregate" },
+        surface: "panel",
+        locale: "en-AU",
+        connection: { connected: true, account: "" },
+        settings: {},
+        item: null,
+        features: { deviceStorage: true },
+        theme: {
+          mode: "dark",
+          tokens: {
+            background: "#15191c",
+            foreground: "#e3e7ea",
+            elevated: "#1d2226",
+            border: "#30363c",
+            muted: "#a0a9b1",
+            focus: "#75b6a0",
+          },
+        },
+      };
+      const html = `<!doctype html><script>
+        const ready = ${JSON.stringify(ready)};
+        const worktree = ${JSON.stringify(worktree)};
+        window.__requests = [];
+        window.__hostRequests = [];
+        window.__serviceEvent = (topic, data) => {
+          for (const guest of guests) guest.postMessage({ channel: "openchamber.sdk", v: 1, type: "service-event", payload: { topic, data } }, "*");
+        };
+        const storage = new Map();
+        const guests = new Set();
+        const workspace = query => query.kind === "projects"
+          ? { kind: "projects", state: "ready", projects: [{ id: "aggregate-project", name: "Aggregated", directory: ready.directory }] }
+          : query.kind === "worktrees"
+            ? { kind: "worktrees", state: "ready", projectId: query.projectId, worktrees: [{ directory: worktree, name: "change/aggregate", branch: "change/aggregate", status: "ready" }] }
+            : { kind: "sessions", state: "ready", projectId: query.projectId, coverage: [{ directory: ready.directory, state: "ready" }], sessions: [] };
+        addEventListener("message", async (event) => {
+          const message = event.data;
+          if (!message || message.channel !== "openchamber.sdk" || message.v !== 1) return;
+          const reply = (payload) => event.source.postMessage({ channel: "openchamber.sdk", v: 1, type: "result", id: message.id, ok: true, payload }, "*");
+          if (message.type === "hello") {
+            guests.add(event.source);
+            event.source.postMessage({ channel: "openchamber.sdk", v: 1, type: "ready", payload: { ...ready, surface: "panel" } }, "*");
+            return;
+          }
+          if (message.type !== "service-request") window.__hostRequests.push({ type: message.type, payload: message.payload });
+          if (message.type === "storage") {
+            const { op, value } = message.payload;
+            const prefix = (message.payload.scope ?? "instance") + ":";
+            const key = prefix + message.payload.key;
+            if (op === "get") reply(storage.has(key) ? { storage: true, op, found: true, value: storage.get(key) } : { storage: true, op, found: false });
+            else if (op === "keys") reply({ storage: true, op, keys: [...storage.keys()].filter(item => item.startsWith(prefix)).map(item => item.slice(prefix.length)).sort() });
+            else { if (op === "set") storage.set(key, value); else storage.delete(key); reply({ storage: true, op }); }
+            return;
+          }
+          if (message.type === "workspace-read") { reply(workspace(message.payload)); return; }
+          if (message.type === "workspace-subscribe") {
+            reply();
+            event.source.postMessage({ channel: "openchamber.sdk", v: 1, type: "workspace", payload: { subscriptionId: message.payload.subscriptionId, snapshot: workspace(message.payload.query) } }, "*");
+            return;
+          }
+          if (message.type === "workspace-unsubscribe") { reply(); return; }
+          if (message.type === "resize") { reply(); return; }
+          if (["attach", "open-session", "open-surface", "clipboard-write"].includes(message.type)) { reply(); return; }
+          if (message.type === "service-request") {
+            window.__requests.push({ path: message.payload.path, body: JSON.parse(message.payload.body) });
+            try {
+              const response = await fetch("/service" + message.payload.path, { method: "POST", headers: { "content-type": "application/json" }, body: message.payload.body });
+              const body = await response.text();
+              reply({ status: response.status, body });
+            } catch (error) {
+              event.source.postMessage({ channel: "openchamber.sdk", v: 1, type: "result", id: message.id, ok: false, error: { code: "NETWORK", message: String(error) } }, "*");
+            }
+            return;
+          }
+          if (message.type === "compose") { (window.__compositions ||= []).push(message.payload); reply(); return; }
+          if (message.type === "toast") reply(undefined);
+        });
+      </script><style>iframe{width:100%;height:100vh;border:0}</style><iframe src="/panel/index.html" title="OpenSpec aggregated panel"></iframe>`;
+      host = createServer(async (request, response) => {
+        const path = new URL(request.url, "http://127.0.0.1").pathname;
+        if (path.startsWith("/service/")) {
+          const chunks = [];
+          for await (const chunk of request) chunks.push(chunk);
+          const forwarded = await fetch(serviceUrl + path.slice("/service".length), {
+            method: "POST",
+            headers: {
+              authorization: "Bearer aggregate-token",
+              "content-type": "application/json",
+            },
+            body: Buffer.concat(chunks),
+          });
+          response.writeHead(forwarded.status, { "content-type": "application/json" });
+          response.end(Buffer.from(await forwarded.arrayBuffer()));
+        } else if (path === "/panel/main.js") {
+          response.setHeader("content-type", "text/javascript");
+          response.end(panel);
+        } else if (path === "/panel/status.html" || path === "/panel/status.js") {
+          response.setHeader(
+            "content-type",
+            path.endsWith(".js") ? "text/javascript" : "text/html",
+          );
+          response.end(await readFile(new URL(".." + path, import.meta.url)));
+        } else if (path === "/panel/index.html") {
+          response.setHeader("content-type", "text/html");
+          response.end(index);
+        } else {
+          response.setHeader("content-type", "text/html");
+          response.end(html);
+        }
+      });
+      const hostUrl = await listen(host);
+      browser = await launchLoopbackBrowser(browserType);
+      const page = await browser.newPage();
+      livePage = page;
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(hostUrl, { waitUntil: "networkidle" });
+      const panelFrame = page.frameLocator('iframe[title="OpenSpec aggregated panel"]');
+      const card = panelFrame.locator(".change-card").filter({
+        has: panelFrame.getByRole("button", { name: change, exact: true }),
+      });
+      await card.getByRole("button", { name: change, exact: true }).waitFor({ timeout: 30000 });
+      assert.equal(await panelFrame.locator(".change-card").count(), 1);
+      await panelFrame
+        .getByRole("button", { name: "Complete 1", exact: true })
+        .waitFor({ timeout: 30000 });
+      assert.equal(
+        await card.locator(".source-badge .oc-sdk-badge").innerText(),
+        "change/aggregate",
+      );
+      assert.equal(await card.locator(".card-goal").innerText(), "Worktree checkout goal");
+      await card
+        .getByRole("progressbar", { name: "16 of 16 tasks complete", exact: true })
+        .waitFor();
+      assert.equal(
+        await panelFrame.locator(".board-tally").innerText(),
+        "1 changes · 16 of 16 tasks complete",
+      );
+      await card.getByRole("button", { name: change, exact: true }).click();
+      await panelFrame
+        .getByText("Worktree proposal content", { exact: true })
+        .waitFor({ timeout: 30000 });
+      assert.equal(
+        await panelFrame.locator(".detail .source-badge .oc-sdk-badge").innerText(),
+        "change/aggregate",
+      );
+      await panelFrame.getByRole("tab", { name: /Tasks · Written/ }).click();
+      await panelFrame.getByText("1.1 Task 1", { exact: true }).waitFor({ timeout: 30000 });
+      const reads = await page.evaluate(() => window.__requests);
+      assert.ok(
+        reads.some(
+          (item) =>
+            item.path === "/document" &&
+            item.body.directory === worktree &&
+            item.body.expectedRoot === worktree,
+        ),
+      );
+      assert.ok(
+        reads.some(
+          (item) =>
+            item.path === "/tasks" &&
+            item.body.directory === worktree &&
+            item.body.expectedRoot === worktree,
+        ),
+      );
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      if (livePage && !livePage.isClosed()) {
+        t.diagnostic(
+          JSON.stringify({
+            errors,
+            requests: await livePage
+              .evaluate(() => window.__requests.map(({ path }) => path))
+              .catch(() => []),
+            panel: await livePage
+              .frameLocator('iframe[title="OpenSpec aggregated panel"]')
+              .locator("body")
+              .innerText({ timeout: 1000 })
+              .then((text) => text.slice(0, 4000))
+              .catch(() => "Frame unavailable"),
+          }),
+        );
+      }
+      throw error;
+    } finally {
+      const cleanup = await Promise.allSettled([
+        ...(browser ? [browser.close()] : []),
+        ...(host?.listening
+          ? [
+              new Promise((resolve, reject) =>
+                host.close((error) => (error ? reject(error) : resolve())),
+              ),
+            ]
+          : []),
+        ...(service.listening
+          ? [
+              new Promise((resolve, reject) =>
+                service.close((error) => (error ? reject(error) : resolve())),
+              ),
+            ]
+          : []),
+      ]);
+      const failures = cleanup.filter((result) => result.status === "rejected");
+      if (failures.length) throw new AggregateError(failures.map((result) => result.reason));
+    }
+  });
+});

@@ -1,6 +1,6 @@
 import { mountBadge, mountButton, mountTabs } from "@openchamber/sdk/ui";
 import { documentKey, type Task } from "../contracts.js";
-import type { DerivedChange } from "../model.js";
+import type { ChangeSource, DerivedChange } from "../model.js";
 import type { ReadState } from "./resources.js";
 import { mountDocumentPanel } from "./document-panel.js";
 import { mountTasksView } from "./tasks-view.js";
@@ -16,6 +16,7 @@ import { mountBackButton, mountRefreshTime, type Notify } from "./presentation.j
 
 export type DetailState = {
   change: DerivedChange;
+  source?: ChangeSource | null;
   selectedArtifact: string;
   activeView: "document" | "tasks";
   files: Map<string, ReadState<string>>;
@@ -134,12 +135,19 @@ export function mountDetailView(
   const metadataRoot = layout.properties;
   metadataRoot.classList.add("detail-metadata");
   const metadata = mountMetadata(metadataRoot, callbacks.notify);
+  const badges = document.createElement("div");
+  badges.className = "detail-badges";
   const stage = document.createElement("div");
   stage.className = "stage-label";
   const stageBadge = mountBadge(stage, { label: "Planning", tone: "neutral" });
+  const sourceRoot = document.createElement("span");
+  sourceRoot.className = "source-badge";
+  sourceRoot.hidden = true;
+  const sourceBadge = mountBadge(sourceRoot, { label: "", tone: "neutral" });
+  badges.append(stage, sourceRoot);
   let openSession: (id: string) => void = () => {};
   const activity = mountActivity(nameGroup, (id) => openSession(id));
-  titleRow.append(stage);
+  titleRow.append(badges);
   const tabs = document.createElement("nav");
   tabs.className = "artifact-tabs";
   tabs.setAttribute("aria-label", "Planning artefacts");
@@ -206,6 +214,9 @@ export function mountDetailView(
         label: state.archived ? "Archived" : stageLabel(state.change.stage),
         tone: tones[state.change.stage],
       });
+      const source = state.archived ? null : (state.source ?? null);
+      sourceRoot.hidden = !source;
+      if (source) sourceBadge.update({ label: source.label, tone: "neutral" });
       refresh.update({ loading: state.loading });
       refreshTime.update(state.refreshedAt);
       if (!state.archived)
@@ -335,6 +346,7 @@ export function mountDetailView(
       refresh.dispose();
       deleteAction.dispose();
       stageBadge.dispose();
+      sourceBadge.dispose();
       activity.dispose();
       metadata.dispose();
       action.dispose();

@@ -63,9 +63,10 @@ export function observeActivity(host: HostClient, changed: () => void) {
         }
       });
     },
-    forChange(change: string): Activity | null {
+    forChange(change: string, scopes?: readonly Scope[]): Activity | null {
       if (!scope) return null;
-      const captured = scope;
+      const targets = scopes ?? [scope];
+      if (!targets.length) return null;
       const candidates = sessions.filter(
         (session) =>
           activityState(session) &&
@@ -76,11 +77,14 @@ export function observeActivity(host: HostClient, changed: () => void) {
               typeof data === "object" &&
               !Array.isArray(data) &&
               data.kind !== "project" &&
-              data.directory === captured.directory &&
-              data.root === captured.root &&
-              data.planning === captured.planning &&
               data.change === change &&
-              data.collection === "active"
+              data.collection === "active" &&
+              targets.some(
+                (target) =>
+                  data.directory === target.directory &&
+                  data.root === target.root &&
+                  data.planning === target.planning,
+              )
             );
           }),
       );

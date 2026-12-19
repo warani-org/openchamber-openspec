@@ -25,6 +25,122 @@ export type DerivedChange = ChangeSummary & {
   pendingCondition: boolean;
 };
 
+export type ChangeSource = {
+  kind: "project" | "worktree" | "checkout";
+  label: string;
+  directory: string;
+};
+
+export type Occurrence<S> = {
+  scope: S;
+  source: ChangeSource;
+  change: DerivedChange;
+};
+
+export type MergedChange<S = unknown> = {
+  id: string;
+  change: DerivedChange;
+  source: ChangeSource;
+  scope: S;
+  occurrences: Occurrence<S>[];
+};
+
+export type ListedChange = {
+  id: string;
+  completedTasks: number;
+  totalTasks: number;
+};
+
+const stageRank: Record<Stage, number> = {
+  planning: 0,
+  ready: 1,
+  progress: 2,
+  complete: 3,
+};
+
+function taskRatio(completedTasks: number, totalTasks: number): number {
+  return totalTasks === 0 ? 0 : completedTasks / totalTasks;
+}
+
+function compareOccurrences<S>(
+  left: { occurrence: Occurrence<S>; sourceIndex: number },
+  right: { occurrence: Occurrence<S>; sourceIndex: number },
+): number {
+  const leftChange = left.occurrence.change;
+  const rightChange = right.occurrence.change;
+  return (
+    stageRank[rightChange.stage] - stageRank[leftChange.stage] ||
+    taskRatio(rightChange.completedTasks, rightChange.totalTasks) -
+      taskRatio(leftChange.completedTasks, leftChange.totalTasks) ||
+    rightChange.completedTasks - leftChange.completedTasks ||
+    taskRatio(rightChange.completedArtifacts, rightChange.totalArtifacts) -
+      taskRatio(leftChange.completedArtifacts, leftChange.totalArtifacts) ||
+    left.sourceIndex - right.sourceIndex
+  );
+}
+
+/** Merge occurrences by change id. Input order is source order (main first, then worktrees). */
+export function mergeOccurrences<S>(occurrences: readonly Occurrence<S>[]): MergedChange<S>[] {
+  const groups = new Map<string, { occurrence: Occurrence<S>; sourceIndex: number }[]>();
+  occurrences.forEach((occurrence, sourceIndex) => {
+    const id = occurrence.change.id;
+    let entries = groups.get(id);
+    if (!entries) {
+      entries = [];
+      groups.set(id, entries);
+    }
+    entries.push({ occurrence, sourceIndex });
+  });
+  const merged: MergedChange<S>[] = [];
+  for (const [id, entries] of groups) {
+    const sorted = [...entries].sort(compareOccurrences);
+    const winner = sorted[0]!.occurrence;
+    merged.push({
+      id,
+      change: winner.change,
+      source: winner.source,
+      scope: winner.scope,
+      occurrences: sorted.map((entry) => entry.occurrence),
+    });
+  }
+  return merged.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function compareListedChanges(
+  left: ListedChange & { sourceIndex: number; index: number },
+  right: ListedChange & { sourceIndex: number; index: number },
+): number {
+  return (
+    taskRatio(right.completedTasks, right.totalTasks) -
+      taskRatio(left.completedTasks, left.totalTasks) ||
+    right.completedTasks - left.completedTasks ||
+    left.sourceIndex - right.sourceIndex ||
+    left.index - right.index
+  );
+}
+
+/** Merge listing entries across sources in source order for the pre-summary tally. */
+export function mergeListings(listings: readonly (readonly ListedChange[])[]): ListedChange[] {
+  const winners = new Map<string, ListedChange & { sourceIndex: number; index: number }>();
+  listings.forEach((entries, sourceIndex) => {
+    entries.forEach((entry, index) => {
+      const candidate = {
+        id: entry.id,
+        completedTasks: entry.completedTasks,
+        totalTasks: entry.totalTasks,
+        sourceIndex,
+        index,
+      };
+      const existing = winners.get(entry.id);
+      if (!existing || compareListedChanges(candidate, existing) < 0)
+        winners.set(entry.id, candidate);
+    });
+  });
+  return [...winners.values()]
+    .map(({ id, completedTasks, totalTasks }) => ({ id, completedTasks, totalTasks }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
 function requiredArtifactIds(change: ChangeSummary): Set<string> {
   const byId = new Map(change.artifacts.map((artifact) => [artifact.id, artifact]));
   const required = new Set<string>();
