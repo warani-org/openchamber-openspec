@@ -39,11 +39,13 @@
       .detail-header {
         display: grid;
         gap: 12px;
+        min-width: 0;
       }
       .heading,
       .detail-title-row {
         flex-wrap: wrap;
         row-gap: 0;
+        min-width: 0;
       }
       .heading h1 {
         min-width: 0;
@@ -443,17 +445,23 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        flex: none;
+        flex: 0 1 auto;
         min-width: 0;
         max-width: 100%;
       }
       .detail-badges .source-badge {
+        flex: 0 1 auto;
         min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
       }
       .detail-badges .source-badge .oc-sdk-badge {
+        display: block;
+        min-width: 0;
         max-width: 100%;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .card-title-text,
       .card-goal {

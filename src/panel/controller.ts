@@ -118,10 +118,11 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
   let loadedScopeKeys = new Set<string>();
   let occurrences = new Map<string, Map<string, Occurrence<Scope>>>();
   let staleOccurrences = new Set<string>();
+  let failedOccurrences = new Set<string>();
+  let unavailableOccurrences = new Set<string>();
   let sourceFailures = new Map<string, string>();
   let changes: MergedChange<Scope>[] = [];
   let staleIds = new Set<string>();
-  let unavailableIds = new Set<string>();
   let failures: ChangeFailure[] = [];
   let listedCount = 0;
   let completedTasks = 0;
@@ -192,9 +193,29 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     if (!map) return false;
     const removed = map.delete(scopeKeyOf(target));
     if (!map.size) occurrences.delete(changeId);
-    staleOccurrences.delete(occurrenceKey(target, changeId));
-    refreshedAt.delete(occurrenceKey(target, changeId));
+    const key = occurrenceKey(target, changeId);
+    staleOccurrences.delete(key);
+    failedOccurrences.delete(key);
+    unavailableOccurrences.delete(key);
+    refreshedAt.delete(key);
     return removed;
+  }
+  function occurrenceUnavailable(changeId: string, target: Scope | null | undefined): boolean {
+    return !!target && unavailableOccurrences.has(occurrenceKey(target, changeId));
+  }
+  function occurrenceScopes(changeId: string): Scope[] {
+    return [...(occurrences.get(changeId)?.values() ?? [])].map((item) => item.scope);
+  }
+  function cardUnavailableState(changeId: string): boolean {
+    const map = occurrences.get(changeId);
+    if (!map?.size) return false;
+    let loaded = 0;
+    for (const occurrence of map.values()) {
+      if (!loadedScopeKeys.has(scopeKeyOf(occurrence.scope))) continue;
+      loaded++;
+      if (!unavailableOccurrences.has(occurrenceKey(occurrence.scope, changeId))) return false;
+    }
+    return loaded > 0;
   }
   function markScopeStale(target: Scope) {
     const key = scopeKeyOf(target);
@@ -207,13 +228,27 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         staleOccurrences.add(occurrenceKey(occurrence.scope, id));
   }
   function rebuildChanges() {
-    const list: Occurrence<Scope>[] = [];
+    const grouped = new Map<string, Occurrence<Scope>[]>();
     for (const loaded of sources) {
       const key = scopeKeyOf(loaded.scope);
-      for (const map of occurrences.values()) {
+      for (const [id, map] of occurrences) {
         const occurrence = map.get(key);
-        if (occurrence) list.push({ ...occurrence, source: loaded.source });
+        if (!occurrence) continue;
+        let entries = grouped.get(id);
+        if (!entries) {
+          entries = [];
+          grouped.set(id, entries);
+        }
+        entries.push({ ...occurrence, source: loaded.source });
       }
+    }
+    const list: Occurrence<Scope>[] = [];
+    for (const [id, entries] of grouped) {
+      const usable = entries.filter((item) => {
+        const key = occurrenceKey(item.scope, id);
+        return !failedOccurrences.has(key) && !unavailableOccurrences.has(key);
+      });
+      list.push(...(usable.length ? usable : entries));
     }
     changes = mergeOccurrences(list);
     staleIds = new Set(
@@ -224,7 +259,11 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
   }
   function detailUnavailableState(changeId: string): boolean {
     if (selectedArchived) return archivedUnavailable.has(changeId);
-    return unavailableIds.has(changeId) || !selectedScope || !occurrenceOf(changeId, selectedScope);
+    return (
+      !selectedScope ||
+      !occurrenceOf(changeId, selectedScope) ||
+      occurrenceUnavailable(changeId, selectedScope)
+    );
   }
 
   function invalidate() {
@@ -246,10 +285,11 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     loadedScopeKeys = new Set();
     occurrences = new Map();
     staleOccurrences = new Set();
+    failedOccurrences = new Set();
+    unavailableOccurrences = new Set();
     sourceFailures = new Map();
     changes = [];
     staleIds = new Set();
-    unavailableIds = new Set();
     failures = [];
     listedCount = completedTasks = totalTasks = pendingSummaries = 0;
     loading = settled = false;
@@ -303,6 +343,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     }
     if (refresh) {
       resources.refresh();
+      projectView.refresh();
       readGeneration++;
       detailOpening++;
       files = new Map();
@@ -411,6 +452,8 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
           to: Scope;
           refreshed: number | undefined;
           stale: boolean;
+          failed: boolean;
+          unavailable: boolean;
         }[] = [];
         sourceFailures = new Map();
         for (const result of extraResults) {
@@ -472,6 +515,10 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
                 to: target.scope,
                 refreshed: refreshedAt.get(occurrenceKey(previous.scope, selectedChange.id)),
                 stale: staleOccurrences.has(occurrenceKey(previous.scope, selectedChange.id)),
+                failed: failedOccurrences.has(occurrenceKey(previous.scope, selectedChange.id)),
+                unavailable: unavailableOccurrences.has(
+                  occurrenceKey(previous.scope, selectedChange.id),
+                ),
               });
           }
           for (const [id, map] of occurrences) {
@@ -496,8 +543,10 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
               occurrenceKey(migration.to, migration.occurrence.change.id),
               migration.refreshed,
             );
-          if (migration.stale)
-            staleOccurrences.add(occurrenceKey(migration.to, migration.occurrence.change.id));
+          const nextKey = occurrenceKey(migration.to, migration.occurrence.change.id);
+          if (migration.stale) staleOccurrences.add(nextKey);
+          if (migration.failed) failedOccurrences.add(nextKey);
+          if (migration.unavailable) unavailableOccurrences.add(nextKey);
           selectedScope = migration.to;
           selectedSource =
             nextSources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(migration.to))
@@ -526,8 +575,8 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         if (sourceSetKey !== null && sourceSetKey !== nextSourceSetKey)
           labelFilter = { condition: "contains", selected: [] };
         sourceSetKey = nextSourceSetKey;
-        resources.setContext(sources.map((item) => item.scope));
-        if (refresh && projectOpen) projectView.refresh();
+        const scopesChanged = resources.setContext(sources.map((item) => item.scope));
+        if (refresh && projectOpen && scopesChanged) projectView.refresh();
         const buildListingGroups = (): ListedChange[][] =>
           sources.map((loaded) => {
             const entries = listingEntries.get(scopeKeyOf(loaded.scope));
@@ -553,14 +602,10 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         const listed = new Set(initialListing.map((entry) => entry.id));
         if (selectedChange && !selectedArchived) {
           if (!occurrenceOf(selectedChange.id, selectedScope)) {
-            if (!occurrences.has(selectedChange.id)) unavailableIds.add(selectedChange.id);
             detailOpening++;
             notify("error", "This change is no longer available. Refresh or return to the board.");
           }
         }
-        unavailableIds = new Set(
-          [...unavailableIds].filter((id) => listed.has(id) || id === selectedChange?.id),
-        );
         failures = failures.filter((item) => listed.has(item.id));
         rebuildChanges();
         listedCount = initialListing.length;
@@ -661,10 +706,12 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
                 source: loaded.source,
                 change: derived,
               });
-              staleOccurrences.delete(occurrenceKey(loaded.scope, derived.id));
-              refreshedAt.set(occurrenceKey(loaded.scope, derived.id), Date.now());
+              const key = occurrenceKey(loaded.scope, derived.id);
+              staleOccurrences.delete(key);
+              failedOccurrences.delete(key);
+              unavailableOccurrences.delete(key);
+              refreshedAt.set(key, Date.now());
               succeededChangeIds.add(derived.id);
-              unavailableIds.delete(derived.id);
               failures = failures.filter(
                 (item) => !(item.id === derived.id && sameScopeKey(item.scope, loaded.scope)),
               );
@@ -740,15 +787,20 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         }
         const nextFailures: ChangeFailure[] = [];
         for (const failure of pendingFailures.values()) {
+          const exists = !!occurrenceOf(failure.id, failure.scope);
+          if (exists) {
+            staleOccurrences.add(failure.key);
+            if (
+              failure.error instanceof ServiceRequestError &&
+              failure.error.code === "CHANGE_UNAVAILABLE"
+            )
+              unavailableOccurrences.add(failure.key);
+          }
           if (succeededChangeIds.has(failure.id)) {
-            deleteOccurrence(failure.id, failure.scope);
+            if (exists) failedOccurrences.add(failure.key);
             continue;
           }
-          if (
-            failure.error instanceof ServiceRequestError &&
-            failure.error.code === "CHANGE_UNAVAILABLE"
-          )
-            unavailableIds.add(failure.id);
+          if (exists) failedOccurrences.delete(failure.key);
           nextFailures.push({
             id: failure.id,
             scope: failure.scope,
@@ -962,7 +1014,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
       epoch !== originatingEpoch ||
       sessionId !== originatingSession ||
       sessionGeneration !== originatingSessionGeneration ||
-      unavailableIds.has(change.id) ||
+      occurrenceUnavailable(change.id, captured) ||
       !current ||
       current.stage !== change.stage ||
       !stageWorkflows(current.stage, availableWorkflows(skills)).includes(workflow) ||
@@ -1027,7 +1079,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         sessionGeneration === expectedSessionGeneration &&
         (target.kind === "project"
           ? launched || (projectOpen && projectSelection === opening)
-          : !unavailableIds.has(target.change.id) &&
+          : !occurrenceUnavailable(target.change.id, captured) &&
             !!occurrence &&
             occurrence.change.stage === target.change.stage &&
             stageWorkflows(occurrence.change.stage, availableWorkflows(skills)).includes(
@@ -1189,8 +1241,8 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     if (state.error.code === "CHANGE_UNAVAILABLE") {
       if (selectedArchived) archivedUnavailable.add(change);
       else {
-        const map = occurrences.get(change);
-        if (sameScopeKey(captured, scope) || !map || map.size <= 1) unavailableIds.add(change);
+        unavailableOccurrences.add(occurrenceKey(captured, change));
+        rebuildChanges();
       }
       return true;
     }
@@ -1212,7 +1264,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
       detailOpening !== opening ||
       selectedArchived ||
       selectedChange?.id !== change.id ||
-      unavailableIds.has(change.id)
+      detailUnavailableState(change.id)
     )
       throw new Error("The metadata context changed.");
     let result: Metadata;
@@ -1227,15 +1279,11 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
       }
     } catch (caught) {
       if (scopeLoaded(captured) && epoch === originatingEpoch) {
-        if (caught instanceof ServiceRequestError && caught.code === "CHANGE_UNAVAILABLE") {
-          const map = occurrences.get(change.id);
-          if (sameScopeKey(captured, scope) || !map || map.size <= 1) unavailableIds.add(change.id);
-        } else
-          applyContentError(
-            { value: null, error: caught as Error, pending: false },
-            captured,
-            change.id,
-          );
+        applyContentError(
+          { value: null, error: caught as Error, pending: false },
+          captured,
+          change.id,
+        );
         render();
       }
       throw caught;
@@ -1370,7 +1418,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
           selectedChange?.id !== change ||
           detailOpening !== opening ||
           readGeneration !== generation ||
-          unavailableIds.has(change)
+          detailUnavailableState(change)
         )
           return;
         if (applyContentError(result, captured, change) && !sameScopeKey(selectedScope, captured))
@@ -1416,7 +1464,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
           selectedChange?.id !== change ||
           readGeneration !== generation ||
           detailOpening !== opening ||
-          (selectedArchived ? archivedUnavailable : unavailableIds).has(change)
+          (selectedArchived ? archivedUnavailable.has(change) : detailUnavailableState(change))
         )
           return;
         if (applyContentError(result, captured, change) && !sameScopeKey(selectedScope, captured))
@@ -1504,8 +1552,8 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     if (
       !targetScope ||
       epoch !== originatingEpoch ||
-      unavailableIds.has(change.id) ||
-      !scopeLoaded(targetScope)
+      !scopeLoaded(targetScope) ||
+      occurrenceUnavailable(change.id, targetScope)
     )
       return;
     const occurrence = occurrenceOf(change.id, targetScope);
@@ -1560,7 +1608,12 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     const currentKey = scopeKeyOf(scope);
     for (const [id, map] of occurrences) {
       const occurrence = map.get(currentKey);
-      if (occurrence && occurrence.change.stage === "complete" && !unavailableIds.has(id))
+      if (
+        occurrence &&
+        occurrence.change.stage === "complete" &&
+        !occurrenceUnavailable(id, scope) &&
+        !staleOccurrences.has(occurrenceKey(scope, id))
+      )
         return true;
     }
     return false;
@@ -1704,10 +1757,6 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
       detailOpening++;
       deleteOccurrence(attempt.name, attempt.scope);
       resources.invalidateChange(attempt.scope, attempt.name);
-      if (!occurrences.has(attempt.name)) {
-        unavailableIds.add(attempt.name);
-        staleIds.delete(attempt.name);
-      }
       failures = failures.filter(
         (item) => !(item.id === attempt.name && sameScopeKey(item.scope, attempt.scope)),
       );
@@ -1909,12 +1958,9 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         change: merged.change,
         source: merged.source,
         stale: staleIds.has(merged.id),
-        unavailable: unavailableIds.has(merged.id),
+        unavailable: cardUnavailableState(merged.id),
         pending: worktreePending.has(worktreeKey(merged.scope, merged.id)),
-        activity: activity.forChange(
-          merged.id,
-          merged.occurrences.map((item) => item.scope),
-        ),
+        activity: activity.forChange(merged.id, occurrenceScopes(merged.id)),
         openSession: (id) => void host.openSession(id).catch(() => {}),
         open: () => {
           const latest = changes.find((item) => item.id === merged.id);
@@ -2194,7 +2240,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
           !requestScope ||
           !occurrence ||
           staleIds.has(merged.id) ||
-          unavailableIds.has(merged.id)
+          occurrenceUnavailable(request.change, requestScope)
         )
           throw new Error("This change is unavailable or stale. Refresh before opening it.");
         openDetail(

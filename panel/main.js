@@ -3579,9 +3579,10 @@ ${GUEST_UI_LOOK_CSS}`;
       const list = scopes ? Array.isArray(scopes) ? scopes : [scopes] : [];
       const next = [...new Set(list.map(scopeKey))].sort();
       if (next.length === contexts.length && next.every((key, index) => key === contexts[index]))
-        return;
+        return false;
       refresh();
       contexts = next;
+      return true;
     }
     function read(scope, key, load, retry = false) {
       if (!active2(scope))
@@ -11484,10 +11485,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
     let loadedScopeKeys = /* @__PURE__ */ new Set();
     let occurrences = /* @__PURE__ */ new Map();
     let staleOccurrences = /* @__PURE__ */ new Set();
+    let failedOccurrences = /* @__PURE__ */ new Set();
+    let unavailableOccurrences = /* @__PURE__ */ new Set();
     let sourceFailures = /* @__PURE__ */ new Map();
     let changes = [];
     let staleIds = /* @__PURE__ */ new Set();
-    let unavailableIds = /* @__PURE__ */ new Set();
     let failures = [];
     let listedCount = 0;
     let completedTasks = 0;
@@ -11555,9 +11557,29 @@ Check archival prerequisites, including verification and spec synchronisation; d
       if (!map) return false;
       const removed = map.delete(scopeKeyOf(target));
       if (!map.size) occurrences.delete(changeId);
-      staleOccurrences.delete(occurrenceKey(target, changeId));
-      refreshedAt.delete(occurrenceKey(target, changeId));
+      const key = occurrenceKey(target, changeId);
+      staleOccurrences.delete(key);
+      failedOccurrences.delete(key);
+      unavailableOccurrences.delete(key);
+      refreshedAt.delete(key);
       return removed;
+    }
+    function occurrenceUnavailable(changeId, target) {
+      return !!target && unavailableOccurrences.has(occurrenceKey(target, changeId));
+    }
+    function occurrenceScopes(changeId) {
+      return [...occurrences.get(changeId)?.values() ?? []].map((item) => item.scope);
+    }
+    function cardUnavailableState(changeId) {
+      const map = occurrences.get(changeId);
+      if (!map?.size) return false;
+      let loaded = 0;
+      for (const occurrence of map.values()) {
+        if (!loadedScopeKeys.has(scopeKeyOf(occurrence.scope))) continue;
+        loaded++;
+        if (!unavailableOccurrences.has(occurrenceKey(occurrence.scope, changeId))) return false;
+      }
+      return loaded > 0;
     }
     function markScopeStale(target) {
       const key = scopeKeyOf(target);
@@ -11570,13 +11592,27 @@ Check archival prerequisites, including verification and spec synchronisation; d
           staleOccurrences.add(occurrenceKey(occurrence.scope, id));
     }
     function rebuildChanges() {
-      const list = [];
+      const grouped = /* @__PURE__ */ new Map();
       for (const loaded of sources) {
         const key = scopeKeyOf(loaded.scope);
-        for (const map of occurrences.values()) {
+        for (const [id, map] of occurrences) {
           const occurrence = map.get(key);
-          if (occurrence) list.push({ ...occurrence, source: loaded.source });
+          if (!occurrence) continue;
+          let entries2 = grouped.get(id);
+          if (!entries2) {
+            entries2 = [];
+            grouped.set(id, entries2);
+          }
+          entries2.push({ ...occurrence, source: loaded.source });
         }
+      }
+      const list = [];
+      for (const [id, entries2] of grouped) {
+        const usable = entries2.filter((item) => {
+          const key = occurrenceKey(item.scope, id);
+          return !failedOccurrences.has(key) && !unavailableOccurrences.has(key);
+        });
+        list.push(...usable.length ? usable : entries2);
       }
       changes = mergeOccurrences(list);
       staleIds = new Set(
@@ -11585,7 +11621,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
     }
     function detailUnavailableState(changeId) {
       if (selectedArchived) return archivedUnavailable.has(changeId);
-      return unavailableIds.has(changeId) || !selectedScope || !occurrenceOf(changeId, selectedScope);
+      return !selectedScope || !occurrenceOf(changeId, selectedScope) || occurrenceUnavailable(changeId, selectedScope);
     }
     function invalidate() {
       refreshedAt.clear();
@@ -11606,10 +11642,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
       loadedScopeKeys = /* @__PURE__ */ new Set();
       occurrences = /* @__PURE__ */ new Map();
       staleOccurrences = /* @__PURE__ */ new Set();
+      failedOccurrences = /* @__PURE__ */ new Set();
+      unavailableOccurrences = /* @__PURE__ */ new Set();
       sourceFailures = /* @__PURE__ */ new Map();
       changes = [];
       staleIds = /* @__PURE__ */ new Set();
-      unavailableIds = /* @__PURE__ */ new Set();
       failures = [];
       listedCount = completedTasks = totalTasks = pendingSummaries = 0;
       loading = settled = false;
@@ -11661,6 +11698,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       }
       if (refresh) {
         resources.refresh();
+        projectView.refresh();
         readGeneration++;
         detailOpening++;
         files = /* @__PURE__ */ new Map();
@@ -11795,7 +11833,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
                   from: previous.scope,
                   to: target.scope,
                   refreshed: refreshedAt.get(occurrenceKey(previous.scope, selectedChange.id)),
-                  stale: staleOccurrences.has(occurrenceKey(previous.scope, selectedChange.id))
+                  stale: staleOccurrences.has(occurrenceKey(previous.scope, selectedChange.id)),
+                  failed: failedOccurrences.has(occurrenceKey(previous.scope, selectedChange.id)),
+                  unavailable: unavailableOccurrences.has(
+                    occurrenceKey(previous.scope, selectedChange.id)
+                  )
                 });
             }
             for (const [id, map] of occurrences) {
@@ -11820,8 +11862,10 @@ Check archival prerequisites, including verification and spec synchronisation; d
                 occurrenceKey(migration.to, migration.occurrence.change.id),
                 migration.refreshed
               );
-            if (migration.stale)
-              staleOccurrences.add(occurrenceKey(migration.to, migration.occurrence.change.id));
+            const nextKey = occurrenceKey(migration.to, migration.occurrence.change.id);
+            if (migration.stale) staleOccurrences.add(nextKey);
+            if (migration.failed) failedOccurrences.add(nextKey);
+            if (migration.unavailable) unavailableOccurrences.add(nextKey);
             selectedScope = migration.to;
             selectedSource = nextSources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(migration.to))?.source ?? null;
           }
@@ -11848,8 +11892,8 @@ Check archival prerequisites, including verification and spec synchronisation; d
           if (sourceSetKey !== null && sourceSetKey !== nextSourceSetKey)
             labelFilter = { condition: "contains", selected: [] };
           sourceSetKey = nextSourceSetKey;
-          resources.setContext(sources.map((item) => item.scope));
-          if (refresh && projectOpen) projectView.refresh();
+          const scopesChanged = resources.setContext(sources.map((item) => item.scope));
+          if (refresh && projectOpen && scopesChanged) projectView.refresh();
           const buildListingGroups = () => sources.map((loaded) => {
             const entries2 = listingEntries.get(scopeKeyOf(loaded.scope));
             if (entries2)
@@ -11874,14 +11918,10 @@ Check archival prerequisites, including verification and spec synchronisation; d
           const listed = new Set(initialListing.map((entry) => entry.id));
           if (selectedChange && !selectedArchived) {
             if (!occurrenceOf(selectedChange.id, selectedScope)) {
-              if (!occurrences.has(selectedChange.id)) unavailableIds.add(selectedChange.id);
               detailOpening++;
               notify("error", "This change is no longer available. Refresh or return to the board.");
             }
           }
-          unavailableIds = new Set(
-            [...unavailableIds].filter((id) => listed.has(id) || id === selectedChange?.id)
-          );
           failures = failures.filter((item) => listed.has(item.id));
           rebuildChanges();
           listedCount = initialListing.length;
@@ -11971,10 +12011,12 @@ Check archival prerequisites, including verification and spec synchronisation; d
                   source: loaded.source,
                   change: derived
                 });
-                staleOccurrences.delete(occurrenceKey(loaded.scope, derived.id));
-                refreshedAt.set(occurrenceKey(loaded.scope, derived.id), Date.now());
+                const key = occurrenceKey(loaded.scope, derived.id);
+                staleOccurrences.delete(key);
+                failedOccurrences.delete(key);
+                unavailableOccurrences.delete(key);
+                refreshedAt.set(key, Date.now());
                 succeededChangeIds.add(derived.id);
-                unavailableIds.delete(derived.id);
                 failures = failures.filter(
                   (item) => !(item.id === derived.id && sameScopeKey(item.scope, loaded.scope))
                 );
@@ -12029,12 +12071,17 @@ Check archival prerequisites, including verification and spec synchronisation; d
           }
           const nextFailures = [];
           for (const failure of pendingFailures.values()) {
+            const exists = !!occurrenceOf(failure.id, failure.scope);
+            if (exists) {
+              staleOccurrences.add(failure.key);
+              if (failure.error instanceof ServiceRequestError && failure.error.code === "CHANGE_UNAVAILABLE")
+                unavailableOccurrences.add(failure.key);
+            }
             if (succeededChangeIds.has(failure.id)) {
-              deleteOccurrence(failure.id, failure.scope);
+              if (exists) failedOccurrences.add(failure.key);
               continue;
             }
-            if (failure.error instanceof ServiceRequestError && failure.error.code === "CHANGE_UNAVAILABLE")
-              unavailableIds.add(failure.id);
+            if (exists) failedOccurrences.delete(failure.key);
             nextFailures.push({
               id: failure.id,
               scope: failure.scope,
@@ -12210,7 +12257,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
     async function preparePrompt(change, captured, originatingEpoch, intent, originatingSession = sessionId, originatingSessionGeneration = sessionGeneration) {
       const current = occurrenceOf(change.id, captured)?.change;
       const [workflow, destination] = intent.split(":");
-      if (!captured || !scopeLoaded(captured) || epoch !== originatingEpoch || sessionId !== originatingSession || sessionGeneration !== originatingSessionGeneration || unavailableIds.has(change.id) || !current || current.stage !== change.stage || !stageWorkflows(current.stage, availableWorkflows(skills)).includes(workflow) || !workflowDestinations(workflow).includes(destination))
+      if (!captured || !scopeLoaded(captured) || epoch !== originatingEpoch || sessionId !== originatingSession || sessionGeneration !== originatingSessionGeneration || occurrenceUnavailable(change.id, captured) || !current || current.stage !== change.stage || !stageWorkflows(current.stage, availableWorkflows(skills)).includes(workflow) || !workflowDestinations(workflow).includes(destination))
         return;
       if (destination !== "current") {
         await runWorkflow(
@@ -12250,7 +12297,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       const opening = projectSelection;
       const current = (launched = false) => {
         const occurrence = target.kind === "change" ? occurrenceOf(target.change.id, captured) : null;
-        return !disposed && (target.kind === "project" ? scope === captured : scopeLoaded(captured)) && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration && (target.kind === "project" ? launched || projectOpen && projectSelection === opening : !unavailableIds.has(target.change.id) && !!occurrence && occurrence.change.stage === target.change.stage && stageWorkflows(occurrence.change.stage, availableWorkflows(skills)).includes(
+        return !disposed && (target.kind === "project" ? scope === captured : scopeLoaded(captured)) && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration && (target.kind === "project" ? launched || projectOpen && projectSelection === opening : !occurrenceUnavailable(target.change.id, captured) && !!occurrence && occurrence.change.stage === target.change.stage && stageWorkflows(occurrence.change.stage, availableWorkflows(skills)).includes(
           target.workflow
         ));
       };
@@ -12352,15 +12399,15 @@ Check archival prerequisites, including verification and spec synchronisation; d
       if (state.error.code === "CHANGE_UNAVAILABLE") {
         if (selectedArchived) archivedUnavailable.add(change);
         else {
-          const map = occurrences.get(change);
-          if (sameScopeKey(captured, scope) || !map || map.size <= 1) unavailableIds.add(change);
+          unavailableOccurrences.add(occurrenceKey(captured, change));
+          rebuildChanges();
         }
         return true;
       }
       return false;
     }
     async function saveMetadata(change, captured, originatingEpoch, opening, field2, value) {
-      if (!scopeLoaded(captured) || !sameScopeKey(selectedScope, captured) || epoch !== originatingEpoch || detailOpening !== opening || selectedArchived || selectedChange?.id !== change.id || unavailableIds.has(change.id))
+      if (!scopeLoaded(captured) || !sameScopeKey(selectedScope, captured) || epoch !== originatingEpoch || detailOpening !== opening || selectedArchived || selectedChange?.id !== change.id || detailUnavailableState(change.id))
         throw new Error("The metadata context changed.");
       let result;
       let reconciled = false;
@@ -12374,15 +12421,11 @@ Check archival prerequisites, including verification and spec synchronisation; d
         }
       } catch (caught) {
         if (scopeLoaded(captured) && epoch === originatingEpoch) {
-          if (caught instanceof ServiceRequestError && caught.code === "CHANGE_UNAVAILABLE") {
-            const map = occurrences.get(change.id);
-            if (sameScopeKey(captured, scope) || !map || map.size <= 1) unavailableIds.add(change.id);
-          } else
-            applyContentError(
-              { value: null, error: caught, pending: false },
-              captured,
-              change.id
-            );
+          applyContentError(
+            { value: null, error: caught, pending: false },
+            captured,
+            change.id
+          );
           render();
         }
         throw caught;
@@ -12482,7 +12525,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       render();
       if (read.completion)
         void read.completion.then((result) => {
-          if (!sameScopeKey(selectedScope, captured) || !scopeLoaded(captured) || selectedChange?.id !== change || detailOpening !== opening || readGeneration !== generation || unavailableIds.has(change))
+          if (!sameScopeKey(selectedScope, captured) || !scopeLoaded(captured) || selectedChange?.id !== change || detailOpening !== opening || readGeneration !== generation || detailUnavailableState(change))
             return;
           if (applyContentError(result, captured, change) && !sameScopeKey(selectedScope, captured))
             return;
@@ -12513,7 +12556,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       render();
       if (read.completion)
         void read.completion.then((result) => {
-          if (!sameScopeKey(selectedScope, captured) || !scopeLoaded(captured) || selectedChange?.id !== change || readGeneration !== generation || detailOpening !== opening || (selectedArchived ? archivedUnavailable : unavailableIds).has(change))
+          if (!sameScopeKey(selectedScope, captured) || !scopeLoaded(captured) || selectedChange?.id !== change || readGeneration !== generation || detailOpening !== opening || (selectedArchived ? archivedUnavailable.has(change) : detailUnavailableState(change)))
             return;
           if (applyContentError(result, captured, change) && !sameScopeKey(selectedScope, captured))
             return;
@@ -12575,7 +12618,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       })();
     }
     function openDetail(change, targetScope, targetSource, originatingEpoch) {
-      if (!targetScope || epoch !== originatingEpoch || unavailableIds.has(change.id) || !scopeLoaded(targetScope))
+      if (!targetScope || epoch !== originatingEpoch || !scopeLoaded(targetScope) || occurrenceUnavailable(change.id, targetScope))
         return;
       const occurrence = occurrenceOf(change.id, targetScope);
       if (!occurrence) return;
@@ -12622,7 +12665,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       const currentKey = scopeKeyOf(scope);
       for (const [id, map] of occurrences) {
         const occurrence = map.get(currentKey);
-        if (occurrence && occurrence.change.stage === "complete" && !unavailableIds.has(id))
+        if (occurrence && occurrence.change.stage === "complete" && !occurrenceUnavailable(id, scope) && !staleOccurrences.has(occurrenceKey(scope, id)))
           return true;
       }
       return false;
@@ -12738,10 +12781,6 @@ Check archival prerequisites, including verification and spec synchronisation; d
         detailOpening++;
         deleteOccurrence(attempt.name, attempt.scope);
         resources.invalidateChange(attempt.scope, attempt.name);
-        if (!occurrences.has(attempt.name)) {
-          unavailableIds.add(attempt.name);
-          staleIds.delete(attempt.name);
-        }
         failures = failures.filter(
           (item) => !(item.id === attempt.name && sameScopeKey(item.scope, attempt.scope))
         );
@@ -12924,12 +12963,9 @@ Check archival prerequisites, including verification and spec synchronisation; d
           change: merged.change,
           source: merged.source,
           stale: staleIds.has(merged.id),
-          unavailable: unavailableIds.has(merged.id),
+          unavailable: cardUnavailableState(merged.id),
           pending: worktreePending.has(worktreeKey(merged.scope, merged.id)),
-          activity: activity.forChange(
-            merged.id,
-            merged.occurrences.map((item) => item.scope)
-          ),
+          activity: activity.forChange(merged.id, occurrenceScopes(merged.id)),
           openSession: (id) => void host2.openSession(id).catch(() => {
           }),
           open: () => {
@@ -13152,7 +13188,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
           });
           const requestScope = sources.find((item) => scopeKeyOf(item.scope) === requestKey)?.scope;
           const occurrence = requestScope ? occurrenceOf(request.change, requestScope) : void 0;
-          if (!merged || !requestScope || !occurrence || staleIds.has(merged.id) || unavailableIds.has(merged.id))
+          if (!merged || !requestScope || !occurrence || staleIds.has(merged.id) || occurrenceUnavailable(request.change, requestScope))
             throw new Error("This change is unavailable or stale. Refresh before opening it.");
           openDetail(
             occurrence.change,

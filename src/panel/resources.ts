@@ -38,9 +38,10 @@ export function createResources(
     const list = scopes ? (Array.isArray(scopes) ? scopes : [scopes as Scope]) : [];
     const next = [...new Set(list.map(scopeKey))].sort();
     if (next.length === contexts.length && next.every((key, index) => key === contexts[index]))
-      return;
+      return false;
     refresh();
     contexts = next;
+    return true;
   }
   function read<T>(scope: Scope, key: string, load: () => Promise<T>, retry = false): Read<T> {
     if (!active(scope))

@@ -121,7 +121,8 @@ test("multiple source scopes read independently and leave together when the set 
       return `${readScope.directory}:${selector}`;
     },
   });
-  resources.setContext([scope, other]);
+  assert.equal(resources.setContext([scope, other]), true);
+  assert.equal(resources.setContext([other, scope]), false);
   const first = resources.document(scope, "change", "proposal", "proposal.md");
   const second = resources.document(other, "change", "proposal", "proposal.md");
   assert.deepEqual((await first.completion).value, "/workspace:proposal.md");
@@ -134,7 +135,7 @@ test("multiple source scopes read independently and leave together when the set 
   assert.equal(resources.taskState(other, "change").value[0].description, "/other");
 
   const held = resources.document(scope, "change", "proposal", "held");
-  resources.setContext([scope]);
+  assert.equal(resources.setContext([scope]), true);
   waiting.resolve("late");
   assert.equal((await held.completion).value, null);
   assert.equal(

@@ -80,31 +80,26 @@ function hostHtml(status = false) {
       const state = {
         root: rootDir,
         planning: config.planning ?? currentPlanning,
-        planningRoot: config.planningRoot ?? rootDir,
-        planningRelative: config.planningRelative ?? false,
         changes: (config.changes ?? []).map((item) => ({ affectedAreas: [], completedTasks: 0, totalTasks: 0, ...item })),
         documents: { ...(config.documents ?? {}) },
         proposal: config.proposal ?? "Worktree proposal",
-        tasks: config.tasks ?? [],
         tasksByChange: { ...(config.tasksByChange ?? {}) },
-        summaryFailures: new Set(config.summaryFailures ?? []),
+        summaryFailures: new Map(
+          (config.summaryFailures ?? []).map((item) =>
+            typeof item === "string" ? [item, "UNAVAILABLE"] : [item.id, item.code ?? "UNAVAILABLE"],
+          ),
+        ),
         failure: config.failure ?? "",
-        artifacts: config.artifacts ? config.artifacts.map((item) => ({ ...item })) : null,
         archived: config.archived ?? [],
       };
       checkouts.set(dir, state);
       return state;
     };
     window.__checkoutFailure = (dir, mode = "") => { const state = checkouts.get(dir); if (state) state.failure = mode; };
-    window.__checkoutSummaryFailure = (dir, id, enabled = true) => { const state = checkouts.get(dir); if (state) { if (enabled) state.summaryFailures.add(id); else state.summaryFailures.delete(id); } };
-    window.__checkoutChange = (dir, id, patch) => { const state = checkouts.get(dir); const item = state?.changes.find((change) => change.id === id); if (item) Object.assign(item, patch); };
-    window.__checkoutAreas = (dir, id, value) => { window.__checkoutChange(dir, id, { affectedAreas: value }); };
+    window.__checkoutSummaryFailure = (dir, id, enabled = true, code = "UNAVAILABLE") => { const state = checkouts.get(dir); if (state) { if (enabled) state.summaryFailures.set(id, code); else state.summaryFailures.delete(id); } };
     window.__checkoutAddChange = (dir, change) => { const state = checkouts.get(dir); if (state) state.changes.push({ affectedAreas: [], completedTasks: 0, totalTasks: 0, ...change }); };
     window.__checkoutRemoveChange = (dir, id) => { const state = checkouts.get(dir); if (state) state.changes = state.changes.filter((change) => change.id !== id); };
     window.__checkoutIds = (dir) => (checkouts.get(dir)?.changes ?? []).map((change) => change.id);
-    window.__checkoutDocument = (dir, selector, text) => { const state = checkouts.get(dir); if (state) state.documents[selector] = text; };
-    window.__checkoutTasks = (dir, tasks) => { const state = checkouts.get(dir); if (state) state.tasks = tasks; };
-    window.__checkoutTasksFor = (dir, id, tasks) => { const state = checkouts.get(dir); if (state) state.tasksByChange[id] = tasks; };
     const planningFor = (dir) => dir === directory ? currentPlanning : (checkouts.get(dir)?.planning ?? currentPlanning);
     const rootFor = (dir) => dir === directory ? currentRoot : (checkouts.get(dir)?.root ?? dir + "/openspec");
     let sessions = JSON.parse(localStorage.getItem("fixture-sessions") || "[]");
@@ -632,7 +627,7 @@ function hostHtml(status = false) {
              }
              const rootDir = rootFor(body.directory);
              const planning = planningFor(body.directory);
-             send({ directory: body.directory, root: rootDir, planning, planningRoot: state?.planningRoot ?? rootDir,
+             send({ directory: body.directory, root: rootDir, planning, planningRoot: rootDir,
                changes: (state?.changes ?? []).map(({ id, completedTasks, totalTasks }) => ({ id, completedTasks, totalTasks })) });
              return;
            }
@@ -650,18 +645,16 @@ function hostHtml(status = false) {
             const finish = () => {
               const results = state.changes.map((item) => {
                 if (state.summaryFailures.has(item.id))
-                  return { id: item.id, error: { code: "UNAVAILABLE", message: "Read failed" } };
-                if (item.summaryError)
-                  return { id: item.id, error: { code: item.summaryError.code ?? "UNAVAILABLE", message: item.summaryError.message ?? "Read failed" } };
-                const items = (state.artifacts ?? artifacts).map((artifact) => ({ ...artifact }));
+                  return { id: item.id, error: { code: state.summaryFailures.get(item.id), message: "Read failed" } };
+                const items = artifacts.map((artifact) => ({ ...artifact }));
                 return { id: item.id, summary: {
                   id: item.id,
                   root: state.root,
                   goal: item.goal ?? null,
                   affectedAreas: item.affectedAreas ?? [],
                   artifacts: items,
-                  applyRequires: item.applyRequires ?? (items.length ? ["tasks"] : []),
-                  documents: item.documents ?? documentsFor(items),
+                  applyRequires: items.length ? ["tasks"] : [],
+                  documents: documentsFor(items),
                 } };
               });
               send({ root: state.root, planning: state.planning, changes: results });
@@ -691,8 +684,8 @@ function hostHtml(status = false) {
         else if (path === "/tasks") {
           if (body.directory !== directory) {
             const state = checkouts.get(body.directory);
-            if (!state || state.failure === "tasks") { send({ error: { code: "TASKS_UNAVAILABLE", message: "Tasks unavailable" } }, 503); return; }
-            send({ tasks: state.tasksByChange[body.change] ?? state.tasks ?? [] }); return;
+            if (!state) { send({ error: { code: "TASKS_UNAVAILABLE", message: "Tasks unavailable" } }, 503); return; }
+            send({ tasks: state.tasksByChange[body.change] ?? [] }); return;
           }
           if (rootErrorPath === path) { rootErrorPath = ""; send({ error: { code: "ROOT_CHANGED", message: "Root changed" } }, 409); return; }
           if (unavailable) send({ error: { code: "CHANGE_UNAVAILABLE", message: "Change no longer exists." } }, 404);
@@ -707,7 +700,7 @@ function hostHtml(status = false) {
         else if (path === "/document") {
           if (body.directory !== directory) {
             const state = checkouts.get(body.directory);
-            if (!state || state.failure === "document") { send({ error: { code: "DOCUMENT_UNAVAILABLE", message: "Document unavailable" } }, 503); return; }
+            if (!state) { send({ error: { code: "DOCUMENT_UNAVAILABLE", message: "Document unavailable" } }, 503); return; }
             const content = state.documents[body.selector] ?? (body.selector === "proposal.md" ? state.proposal : "Content of " + body.selector);
             send({ artifactId: body.artifactId, selector: body.selector, content }); return;
           }
@@ -727,7 +720,11 @@ function hostHtml(status = false) {
           else finish();
         }
         else if (path === "/create") {
-          if (createWrites) changes.push({ id: body.name, goal: body.goal, completedTasks: 0, totalTasks: 0 });
+          const target = body.directory === directory ? null : checkouts.get(body.directory);
+          if (createWrites) {
+            const created = { id: body.name, goal: body.goal, affectedAreas: [], completedTasks: 0, totalTasks: 0 };
+            if (target) target.changes.push(created); else changes.push(created);
+          }
           const finish = () => {
             if (createReply === "invalid-json") reply({ status: 200, body: "{" });
             else if (createReply === "null") send(null);
@@ -738,7 +735,7 @@ function hostHtml(status = false) {
             else if (createReply === "unsupported-launcher") send({ error: { code: "CLI_UNSUPPORTED_LAUNCHER",
               message: "This Windows launcher cannot safely pass a multiline Goal. OpenSpec was not started for this attempt. Use a recognised standard npm launcher or standalone OpenSpec, or deliberately submit a single-line Goal. Report this limitation via Settings > About > OpenChamber OpenSpec extension on GitHub > Issues. code=CLI_UNSUPPORTED_LAUNCHER reason=unsupported-multiline" } }, 422);
             else if (unknownCreate) send({ error: { code: "CLI_TIMEOUT", message: "Write outcome unknown", outcome: "unknown" } }, 504);
-            else send({ root, change: body.name });
+            else send({ root: target ? target.root : root, change: body.name });
           };
           if (holdCreate) pendingCreates.push(finish); else finish();
         }
@@ -21106,11 +21103,25 @@ test("Refresh retains stale source occurrences, drops rows that leave a listing 
       .getByRole("button", { name: "tree-only", exact: true })
       .waitFor({ state: "detached" });
     await page.evaluate((worktree) => {
-      __worktrees([]);
-      __checkoutAddChange(worktree, { id: "late-tree-change", completedTasks: 0, totalTasks: 2 });
-      __checkoutRemoveChange(worktree, "late-tree-change");
-      __checkoutAddChange(worktree, { id: "gone-tree-change", completedTasks: 0, totalTasks: 2 });
+      __checkoutAddChange(worktree, {
+        id: "gone-tree-change",
+        goal: "Gone with its worktree",
+        completedTasks: 1,
+        totalTasks: 2,
+      });
     }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const goneCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "gone-tree-change", exact: true }) });
+    await goneCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/stale" })
+      .waitFor();
+    await goneCard.getByRole("button", { name: "gone-tree-change", exact: true }).click();
+    await panel.getByRole("heading", { name: "gone-tree-change", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "Back to changes", exact: true }).click();
+    await page.evaluate(() => __worktrees([]));
     await panel.getByRole("button", { name: "Refresh", exact: true }).click();
     await panel
       .getByRole("button", { name: "gone-tree-change", exact: true })
@@ -21572,6 +21583,1076 @@ test("activity aggregates sessions linked to any occurrence, opens the waiting s
         worktree,
       ),
     );
+    await page.close();
+  });
+});
+
+test("an unavailable main occurrence leaves a valid worktree occurrence available for detail, actions, Archive all and Work Status", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-main-unavailable";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      __edit("Completed main proposal");
+      __goal("first-change", "Main complete goal");
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/valid",
+          branch: "change/valid",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [
+          {
+            id: "first-change",
+            goal: "Valid worktree goal",
+            affectedAreas: ["tree-ok"],
+            completedTasks: 1,
+            totalTasks: 4,
+          },
+        ],
+        proposal: "Valid worktree proposal",
+        documents: { "proposal.md": "Valid worktree proposal" },
+        tasksByChange: {
+          "first-change": [
+            { id: "1", description: "Worktree task one", done: true },
+            { id: "2", description: "Worktree task two", done: false },
+          ],
+        },
+      });
+    }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    await panel.getByRole("button", { name: "Complete 1", exact: true }).waitFor();
+    const archive = panel.getByRole("button", { name: "Archive all", exact: true });
+    assert.equal(await archive.isEnabled(), true);
+    await page.evaluate(() => __unavailable());
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "change/valid" }).waitFor();
+    await panel.getByRole("button", { name: "In progress 1", exact: true }).waitFor();
+    assert.equal(await archive.isDisabled(), true);
+    assert.equal(await card.getByRole("button", { name: "Apply", exact: true }).isEnabled(), true);
+    assert.equal(await card.locator(".stale-label").isVisible(), false);
+    assert.equal(
+      await page.evaluate(() =>
+        __requests.some(
+          (item) =>
+            item.path === "toast" && /first-change could not be read/.test(item.body.message),
+        ),
+      ),
+      false,
+    );
+    const request = {
+      directory,
+      root,
+      planning: "fixture-planning",
+      projectId: "origin-project",
+      sessionId: "fixture-session",
+      requestId: "main-unavailable-link",
+      action: "change",
+      change: "first-change",
+    };
+    await page.evaluate((value) => {
+      __replaceBoardRequest(value);
+      __serviceEvent("board-request", value);
+    }, request);
+    await page.waitForFunction(() =>
+      __requests.some(
+        (item) => item.path === "toast" && /unavailable or stale/.test(item.body.message),
+      ),
+    );
+    assert.equal(await panel.locator(".detail:visible").count(), 0);
+    await card.getByRole("button", { name: "first-change", exact: true }).click();
+    await panel.getByText("Valid worktree proposal", { exact: true }).waitFor();
+    assert.equal(
+      await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(),
+      "change/valid",
+    );
+    const apply = panel
+      .locator(".detail-footer")
+      .getByRole("button", { name: "Apply", exact: true });
+    assert.equal(await apply.isEnabled(), true);
+    await apply.click();
+    await page.waitForFunction(() => __requests.some((item) => item.path === "compose"));
+    assert.match(await page.evaluate(() => __draft()), /1 of 4 tasks complete/);
+    assert.deepEqual(
+      await page.evaluate(() => __requests.find((item) => item.path === "attach").body.data),
+      {
+        directory: worktree,
+        root: worktree + "/openspec",
+        planning: "fixture-planning",
+        change: "first-change",
+        collection: "active",
+      },
+    );
+    await page.close();
+  });
+});
+
+test("an unavailable worktree occurrence disables only its selected detail and targeted link while main remains available", async () => {
+  await withPanel(async (browser, url) => {
+    const worktree = "/tmp/fixture-worktree-unavailable";
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      changes[0].completedTasks = 1;
+      changes[0].totalTasks = 4;
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/login",
+          branch: "change/login",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [
+          {
+            id: "first-change",
+            goal: "Worktree complete goal",
+            completedTasks: 2,
+            totalTasks: 2,
+          },
+        ],
+        proposal: "Worktree unavailable proposal",
+        documents: { "proposal.md": "Worktree unavailable proposal" },
+      });
+    }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "change/login" }).waitFor();
+    await card.getByRole("button", { name: "first-change", exact: true }).click();
+    await panel.getByText("Worktree unavailable proposal", { exact: true }).waitFor();
+    await page.evaluate(
+      (worktree) => __checkoutSummaryFailure(worktree, "first-change", true, "CHANGE_UNAVAILABLE"),
+      worktree,
+    );
+    await panel.locator(".detail").getByRole("button", { name: "Refresh", exact: true }).click();
+    await panel.locator(".detail .workflow-main:disabled").first().waitFor();
+    assert.equal(
+      await panel
+        .locator(".detail .view-utilities")
+        .getByRole("button", { name: "Delete change", exact: true })
+        .isDisabled(),
+      true,
+    );
+    assert.equal(
+      await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(),
+      "change/login",
+    );
+    await panel.getByRole("button", { name: "Back to changes", exact: true }).click();
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    assert.equal(await card.getByRole("button", { name: "Apply", exact: true }).isEnabled(), true);
+    assert.equal(
+      await panel.getByRole("button", { name: "Archive all", exact: true }).isDisabled(),
+      true,
+    );
+    const mainRequest = {
+      directory,
+      root,
+      planning: "fixture-planning",
+      projectId: "origin-project",
+      sessionId: "fixture-session",
+      requestId: "main-available-link",
+      action: "change",
+      change: "first-change",
+    };
+    await page.evaluate((value) => {
+      __replaceBoardRequest(value);
+      __serviceEvent("board-request", value);
+    }, mainRequest);
+    await panel.getByRole("heading", { name: "first-change", exact: true }).waitFor();
+    assert.equal(await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(), "Origin");
+    assert.equal(
+      await panel
+        .locator(".detail-footer")
+        .getByRole("button", { name: "Apply", exact: true })
+        .isEnabled(),
+      true,
+    );
+    await page.close();
+
+    const current = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const currentPanel = current.frameLocator("iframe");
+    await current.goto(url);
+    await currentPanel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await current.evaluate((worktree) => {
+      changes[0].completedTasks = 1;
+      changes[0].totalTasks = 4;
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/current",
+          branch: "change/current",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [{ id: "first-change", completedTasks: 2, totalTasks: 2 }],
+      });
+      __directory(worktree);
+    }, worktree);
+    const currentCard = currentPanel
+      .locator(".change-card")
+      .filter({ has: currentPanel.getByRole("button", { name: "first-change", exact: true }) });
+    await currentCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/current" })
+      .waitFor();
+    assert.equal(
+      await currentPanel.getByRole("button", { name: "Archive all", exact: true }).isEnabled(),
+      true,
+    );
+    await current.evaluate(
+      (worktree) => __checkoutSummaryFailure(worktree, "first-change", true, "CHANGE_UNAVAILABLE"),
+      worktree,
+    );
+    await currentPanel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await currentCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "Origin" })
+      .waitFor();
+    assert.equal(
+      await currentPanel.getByRole("button", { name: "Archive all", exact: true }).isDisabled(),
+      true,
+    );
+    const request = {
+      directory: worktree,
+      root: worktree + "/openspec",
+      planning: "fixture-planning",
+      projectId: "origin-project",
+      sessionId: "fixture-session",
+      requestId: "worktree-unavailable-link",
+      action: "change",
+      change: "first-change",
+    };
+    await current.evaluate((value) => {
+      __replaceBoardRequest(value);
+      __serviceEvent("board-request", value);
+    }, request);
+    await current.waitForFunction(() =>
+      __requests.some(
+        (item) => item.path === "toast" && /unavailable or stale/.test(item.body.message),
+      ),
+    );
+    assert.equal(await currentPanel.locator(".detail:visible").count(), 0);
+    await current.close();
+  });
+});
+
+test("failed summaries retain their stale occurrence for activity and targeted links while another occurrence wins", async () => {
+  await withPanel(async (browser, url) => {
+    const worktree = "/tmp/fixture-summary-retained";
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      changes[0].completedTasks = 1;
+      changes[0].totalTasks = 4;
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/login",
+          branch: "change/login",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [{ id: "first-change", goal: "Worktree goal", completedTasks: 2, totalTasks: 2 }],
+      });
+    }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "change/login" }).waitFor();
+    await page.evaluate((worktree) => {
+      __sessions([
+        {
+          id: "tree-link",
+          title: "Tree linked",
+          projectId: "origin-project",
+          directory: worktree,
+          parentId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          archivedAt: null,
+          worktree: {
+            directory: worktree,
+            name: "change/login",
+            branch: "change/login",
+            status: "ready",
+          },
+          activity: "waiting-question",
+          outcome: null,
+          items: [
+            {
+              id: "first-change",
+              data: {
+                directory: worktree,
+                root: worktree + "/openspec",
+                planning: "fixture-planning",
+                change: "first-change",
+                collection: "active",
+              },
+            },
+          ],
+        },
+      ]);
+    }, worktree);
+    await card.locator('.session-activity[data-state="waiting"]').waitFor();
+    await page.evaluate((worktree) => __checkoutSummaryFailure(worktree, "first-change"), worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    await panel.getByRole("button", { name: "In progress 1", exact: true }).waitFor();
+    assert.equal(await card.locator(".card-goal").innerText(), "Read the proposal");
+    await card.locator('.session-activity[data-state="waiting"]').waitFor();
+    const waiting = card.getByRole("button", { name: "Waiting: Tree linked", exact: true });
+    await waiting.waitFor();
+    await waiting.click();
+    await page.waitForFunction(() =>
+      __requests.some(
+        (item) => item.path === "open-session" && item.body.sessionId === "tree-link",
+      ),
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        __requests.some(
+          (item) =>
+            item.path === "toast" && /first-change could not be read/.test(item.body.message),
+        ),
+      ),
+      false,
+    );
+    assert.equal(await card.locator(".stale-label").isVisible(), false);
+    await card.getByRole("button", { name: "first-change", exact: true }).click();
+    await panel.getByRole("heading", { name: "first-change", exact: true }).waitFor();
+    assert.equal(await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(), "Origin");
+    await page.close();
+
+    const failedMain = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const failedPanel = failedMain.frameLocator("iframe");
+    await failedMain.goto(url);
+    await failedPanel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await failedMain.evaluate((worktree) => {
+      __edit("Main complete proposal");
+      __goal("first-change", "Main complete goal");
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/tree",
+          branch: "change/tree",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [
+          { id: "first-change", goal: "Worktree fallback goal", completedTasks: 1, totalTasks: 4 },
+        ],
+      });
+    }, worktree);
+    await failedPanel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const failedCard = failedPanel
+      .locator(".change-card")
+      .filter({ has: failedPanel.getByRole("button", { name: "first-change", exact: true }) });
+    await failedCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    await failedPanel.getByRole("button", { name: "Complete 1", exact: true }).waitFor();
+    const archive = failedPanel.getByRole("button", { name: "Archive all", exact: true });
+    assert.equal(await archive.isEnabled(), true);
+    await failedMain.evaluate(() => {
+      __sessions([
+        {
+          id: "main-link",
+          title: "Main linked",
+          projectId: "origin-project",
+          directory,
+          parentId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          archivedAt: null,
+          worktree: null,
+          activity: "waiting-question",
+          outcome: null,
+          items: [
+            {
+              id: "first-change",
+              data: {
+                directory,
+                root,
+                planning: "fixture-planning",
+                change: "first-change",
+                collection: "active",
+              },
+            },
+          ],
+        },
+      ]);
+    });
+    await failedCard.locator('.session-activity[data-state="waiting"]').waitFor();
+    await failedMain.evaluate(() => __failSummary());
+    await failedPanel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await failedCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/tree" })
+      .waitFor();
+    assert.equal(await failedCard.locator(".card-goal").innerText(), "Worktree fallback goal");
+    assert.equal(await archive.isDisabled(), true);
+    await failedCard.locator('.session-activity[data-state="waiting"]').waitFor();
+    await failedCard.getByRole("button", { name: "Waiting: Main linked", exact: true }).click();
+    await failedMain.waitForFunction(() =>
+      __requests.some(
+        (item) => item.path === "open-session" && item.body.sessionId === "main-link",
+      ),
+    );
+    assert.equal(
+      await failedMain.evaluate(() =>
+        __requests.some(
+          (item) =>
+            item.path === "toast" && /first-change could not be read/.test(item.body.message),
+        ),
+      ),
+      false,
+    );
+    const request = {
+      directory,
+      root,
+      planning: "fixture-planning",
+      projectId: "origin-project",
+      sessionId: "fixture-session",
+      requestId: "main-failed-retained-link",
+      action: "change",
+      change: "first-change",
+    };
+    await failedMain.evaluate((value) => {
+      __replaceBoardRequest(value);
+      __serviceEvent("board-request", value);
+    }, request);
+    await failedPanel.getByRole("heading", { name: "first-change", exact: true }).waitFor();
+    assert.equal(await failedPanel.locator(".detail .stage-label").innerText(), "Complete");
+    assert.equal(
+      await failedPanel.locator(".detail .source-badge .oc-sdk-badge").innerText(),
+      "Origin",
+    );
+    assert.equal(
+      await failedPanel.getByRole("textbox", { name: "Goal", exact: true }).inputValue(),
+      "Main complete goal",
+    );
+    await failedPanel.getByText("Main complete proposal", { exact: true }).waitFor();
+    await failedPanel.getByRole("button", { name: "Back to changes", exact: true }).click();
+    await failedPanel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await failedCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    await failedPanel.getByRole("button", { name: "Complete 1", exact: true }).waitFor();
+    assert.equal(await archive.isEnabled(), true);
+    assert.equal(await failedCard.locator(".stale-label").isVisible(), false);
+    await failedMain.close();
+  });
+});
+
+test("a long worktree branch ellipsizes in the Change header at 320px without horizontal overflow", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-long-branch";
+    const branch = "feature/" + "very-long-worktree-branch-".repeat(12) + "end";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate(
+      ({ worktree, branch }) => {
+        __worktrees([{ directory: worktree, name: "long", branch, status: "ready" }]);
+        __checkout(worktree, {
+          changes: [{ id: "first-change", completedTasks: 2, totalTasks: 2 }],
+        });
+      },
+      { worktree, branch },
+    );
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: branch }).waitFor();
+    await card.getByRole("button", { name: "first-change", exact: true }).click();
+    await panel.locator(".detail .source-badge .oc-sdk-badge").waitFor();
+    assert.equal(await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(), branch);
+    const layout = await panel.locator(".detail").evaluate((detail) => {
+      const header = detail.querySelector(".detail-header");
+      const row = detail.querySelector(".detail-title-row");
+      const source = detail.querySelector(".detail-badges .source-badge");
+      const badge = source.querySelector(".oc-sdk-badge");
+      const rowBox = row.getBoundingClientRect();
+      const badgeBox = badge.getBoundingClientRect();
+      const detailBox = detail.getBoundingClientRect();
+      return {
+        documentOverflow: document.documentElement.scrollWidth > innerWidth,
+        headerOverflow: header.scrollWidth > header.clientWidth,
+        rowOverflow: row.scrollWidth > row.clientWidth,
+        badgeWithinRow: badgeBox.left >= rowBox.left - 1 && badgeBox.right <= rowBox.right + 1,
+        badgeWithinDetail:
+          badgeBox.left >= detailBox.left - 1 && badgeBox.right <= detailBox.right + 1,
+        textOverflow: getComputedStyle(badge).textOverflow,
+        clientWidth: badge.clientWidth,
+        scrollWidth: badge.scrollWidth,
+      };
+    });
+    assert.equal(layout.documentOverflow, false, JSON.stringify(layout));
+    assert.equal(layout.headerOverflow, false, JSON.stringify(layout));
+    assert.equal(layout.rowOverflow, false, JSON.stringify(layout));
+    assert.equal(layout.badgeWithinRow, true, JSON.stringify(layout));
+    assert.equal(layout.badgeWithinDetail, true, JSON.stringify(layout));
+    assert.equal(layout.textOverflow, "ellipsis");
+    assert.ok(layout.clientWidth > 0);
+    assert.ok(layout.scrollWidth > layout.clientWidth, JSON.stringify(layout));
+    await page.close();
+  });
+});
+
+test("ready worktrees fall back from an empty branch to name and sort before declaring a winner", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const zeta = "/tmp/wt-zeta";
+    const alpha = "/tmp/wt-alpha";
+    const middle = "/tmp/wt-middle";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate(
+      ({ zeta, alpha, middle }) => {
+        __worktrees([
+          { directory: zeta, name: "zeta", branch: "", status: "ready" },
+          { directory: alpha, name: "alpha", branch: "", status: "ready" },
+          { directory: middle, name: "ignored", branch: "change/middle", status: "ready" },
+        ]);
+        const shared = (goal) => ({
+          id: "shared-tree",
+          goal,
+          completedTasks: 1,
+          totalTasks: 2,
+        });
+        __checkout(zeta, {
+          changes: [shared("zeta goal"), { id: "zeta-only", completedTasks: 0, totalTasks: 0 }],
+        });
+        __checkout(alpha, {
+          changes: [shared("alpha goal"), { id: "alpha-only", completedTasks: 0, totalTasks: 0 }],
+        });
+        __checkout(middle, {
+          changes: [shared("middle goal"), { id: "middle-only", completedTasks: 0, totalTasks: 0 }],
+        });
+      },
+      { zeta, alpha, middle },
+    );
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const sharedCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "shared-tree", exact: true }) });
+    await sharedCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "alpha" }).waitFor();
+    assert.equal(await sharedCard.locator(".card-goal").innerText(), "alpha goal");
+    for (const [id, label] of [
+      ["zeta-only", "zeta"],
+      ["alpha-only", "alpha"],
+      ["middle-only", "change/middle"],
+    ]) {
+      const card = panel
+        .locator(".change-card")
+        .filter({ has: panel.getByRole("button", { name: id, exact: true }) });
+      assert.equal(await card.locator(".source-badge .oc-sdk-badge").innerText(), label);
+    }
+    await page.close();
+  });
+});
+
+test("a board opened directly in a registered worktree orders sources, scopes creation and archives to the current checkout and preserves failed occurrence links", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-current-tree";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      __addChanges([{ id: "tie-change", goal: "Main tie", completedTasks: 1, totalTasks: 2 }]);
+      __archived([
+        {
+          id: "2026-01-01-main-archive",
+          goal: null,
+          affectedAreas: [],
+          completedTasks: 1,
+          totalTasks: 1,
+        },
+      ]);
+      __worktrees([
+        {
+          directory: worktree,
+          name: "current",
+          branch: "change/current",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [
+          {
+            id: "first-change",
+            goal: "Worktree current goal",
+            affectedAreas: ["media"],
+            completedTasks: 2,
+            totalTasks: 2,
+          },
+          { id: "tie-change", goal: "Worktree tie", completedTasks: 1, totalTasks: 2 },
+          { id: "worktree-only", goal: "Tree only", completedTasks: 1, totalTasks: 2 },
+        ],
+        proposal: "Worktree current proposal",
+        documents: { "proposal.md": "Worktree current proposal" },
+        tasksByChange: {
+          "first-change": [{ id: "1", description: "Tree task one", done: true }],
+        },
+        archived: [
+          {
+            id: "2026-01-02-tree-archive",
+            goal: null,
+            affectedAreas: [],
+            completedTasks: 1,
+            totalTasks: 1,
+          },
+        ],
+      });
+      __directory(worktree);
+    }, worktree);
+    const firstCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    await firstCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/current" })
+      .waitFor();
+    const tieCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "tie-change", exact: true }) });
+    await tieCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    const treeOnly = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "worktree-only", exact: true }) });
+    await treeOnly
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/current" })
+      .waitFor();
+    assert.equal(
+      await panel.locator(".board-tally").innerText(),
+      "4 changes · 4 of 6 tasks complete",
+    );
+    await panel.getByRole("button", { name: "Archived 1", exact: true }).click();
+    const archived = panel
+      .locator(".change-card.archived")
+      .filter({ has: panel.getByRole("button", { name: "2026-01-02-tree-archive", exact: true }) });
+    await archived.waitFor();
+    assert.equal(
+      await panel.getByRole("button", { name: "2026-01-01-main-archive", exact: true }).count(),
+      0,
+    );
+    await panel.getByRole("button", { name: "Archived 1", exact: true }).click();
+    await panel.getByRole("button", { name: "New change", exact: true }).click();
+    const createDialog = panel.getByRole("dialog", { name: "New change" });
+    await createDialog.getByLabel("Change name", { exact: true }).fill("tree-created");
+    await createDialog.getByRole("textbox", { name: "Goal", exact: true }).fill("Created here");
+    await createDialog.getByRole("button", { name: "Create", exact: true }).click();
+    await page.waitForFunction(() => __requests.some((item) => item.path === "/create"));
+    const creation = await page.evaluate(
+      () => __requests.find((item) => item.path === "/create").body,
+    );
+    assert.equal(creation.directory, worktree);
+    assert.equal(creation.expectedRoot, worktree + "/openspec");
+    const created = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "tree-created", exact: true }) });
+    await created
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/current" })
+      .waitFor();
+    assert.equal(
+      await page.evaluate((worktree) => __checkoutIds(worktree).includes("tree-created"), worktree),
+      true,
+    );
+    assert.equal(
+      await page.evaluate(() => changes.some((item) => item.id === "tree-created")),
+      false,
+    );
+    await page.evaluate((worktree) => __checkoutSummaryFailure(worktree, "first-change"), worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await firstCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    await panel.getByRole("button", { name: "In progress 3", exact: true }).waitFor();
+    const request = {
+      directory: worktree,
+      root: worktree + "/openspec",
+      planning: "fixture-planning",
+      projectId: "origin-project",
+      sessionId: "fixture-session",
+      requestId: "retained-worktree-link",
+      action: "change",
+      change: "first-change",
+    };
+    await page.evaluate((value) => {
+      __replaceBoardRequest(value);
+      __serviceEvent("board-request", value);
+    }, request);
+    await panel.getByRole("heading", { name: "first-change", exact: true }).waitFor();
+    assert.equal(
+      await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(),
+      "change/current",
+    );
+    assert.equal(
+      await panel.getByRole("textbox", { name: "Goal", exact: true }).inputValue(),
+      "Worktree current goal",
+    );
+    await panel.getByText("Worktree current proposal", { exact: true }).waitFor();
+    assert.ok(
+      await page.evaluate(
+        (worktree) =>
+          __requests.some(
+            (item) =>
+              item.path === "/tasks" &&
+              item.body.directory === worktree &&
+              item.body.expectedRoot === worktree + "/openspec",
+          ),
+        worktree,
+      ),
+    );
+    await page.close();
+  });
+});
+
+test("extra source summary batch failures retain stale cards and tally, and malformed or mismatched results are reported", async () => {
+  await withPanel(async (browser, url) => {
+    const worktree = "/tmp/fixture-batch-tree";
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/batch",
+          branch: "change/batch",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [
+          { id: "first-change", goal: "Batch tree goal", completedTasks: 2, totalTasks: 2 },
+          { id: "tree-only", completedTasks: 1, totalTasks: 2 },
+        ],
+      });
+    }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "change/batch" }).waitFor();
+    await panel
+      .locator(".board-tally")
+      .filter({ hasText: "3 changes · 3 of 4 tasks complete" })
+      .waitFor();
+    await page.evaluate((worktree) => __checkoutFailure(worktree, "summaries"), worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.waitForFunction(
+      (worktree) =>
+        __requests.some(
+          (item) =>
+            item.path === "toast" &&
+            item.body.message.includes("change/batch") &&
+            item.body.message.includes("Batch read failed"),
+        ),
+      worktree,
+    );
+    await card
+      .getByText("first-change is stale; latest summary unavailable.", { exact: true })
+      .waitFor();
+    assert.equal(await card.locator(".source-badge .oc-sdk-badge").innerText(), "change/batch");
+    const treeOnly = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "tree-only", exact: true }) });
+    await treeOnly
+      .getByText("tree-only is stale; latest summary unavailable.", { exact: true })
+      .waitFor();
+    const secondCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "second-change", exact: true }) });
+    assert.equal(await secondCard.locator(".stale-label").isVisible(), false);
+    await panel
+      .locator(".board-tally")
+      .filter({ hasText: "3 changes · 3 of 4 tasks complete" })
+      .waitFor();
+    await page.evaluate((worktree) => __checkoutFailure(worktree, "malformed-summaries"), worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.waitForFunction(() =>
+      __requests.some(
+        (item) =>
+          item.path === "toast" &&
+          item.body.message.includes("change/batch") &&
+          item.body.message.includes("invalid data"),
+      ),
+    );
+    await panel
+      .locator(".board-tally")
+      .filter({ hasText: "3 changes · 3 of 4 tasks complete" })
+      .waitFor();
+    await card
+      .getByText("first-change is stale; latest summary unavailable.", { exact: true })
+      .waitFor();
+    await page.evaluate((worktree) => __checkoutFailure(worktree, "root-summaries"), worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.waitForFunction(() =>
+      __requests.some(
+        (item) =>
+          item.path === "toast" &&
+          item.body.message.includes("change/batch") &&
+          /root changed/i.test(item.body.message),
+      ),
+    );
+    await secondCard.waitFor();
+    assert.equal(await secondCard.locator(".stale-label").isVisible(), false);
+    await page.close();
+
+    for (const [mode, text] of [
+      ["malformed-summaries", "invalid data"],
+      ["root-summaries", "root changed"],
+    ]) {
+      const fresh = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+      const freshPanel = fresh.frameLocator("iframe");
+      const label = `bad-${mode}`;
+      const directoryPath = `/tmp/fixture-${label}`;
+      await fresh.goto(url);
+      await freshPanel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+      await fresh.evaluate(
+        ({ directoryPath, label, mode }) => {
+          __worktrees([{ directory: directoryPath, name: label, branch: label, status: "ready" }]);
+          __checkout(directoryPath, {
+            failure: mode,
+            changes: [{ id: "ghost-change", completedTasks: 0, totalTasks: 0 }],
+          });
+        },
+        { directoryPath, label, mode },
+      );
+      await freshPanel.getByRole("button", { name: "Refresh", exact: true }).click();
+      await fresh.waitForFunction(
+        ({ label, text }) =>
+          __requests.some(
+            (item) =>
+              item.path === "toast" &&
+              item.body.message.includes(label) &&
+              new RegExp(text, "i").test(item.body.message),
+          ),
+        { label, text },
+      );
+      await freshPanel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+      await freshPanel.getByRole("button", { name: "second-change", exact: true }).waitFor();
+      assert.equal(await freshPanel.getByRole("button", { name: "ghost-change" }).count(), 0);
+      await freshPanel
+        .locator(".board-tally")
+        .filter({ hasText: "2 changes · 1 of 2 tasks complete" })
+        .waitFor();
+      await fresh.close();
+    }
+  });
+});
+
+test("host worktree listing failure falls back to the current checkout alone and recovers on Refresh", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-host-failure";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/hidden",
+          branch: "change/hidden",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        changes: [{ id: "tree-change", completedTasks: 0, totalTasks: 0 }],
+      });
+      __worktreesFailure(true);
+    }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    const firstCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "first-change", exact: true }) });
+    assert.equal(await firstCard.locator(".source-badge .oc-sdk-badge").innerText(), "Origin");
+    assert.equal(await panel.getByRole("button", { name: "tree-change" }).count(), 0);
+    assert.equal(
+      await page.evaluate(
+        (worktree) =>
+          __requests.some((item) => item.path === "/changes" && item.body.directory === worktree),
+        worktree,
+      ),
+      false,
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        __requests.some((item) => item.path === "toast" && item.body.kind === "error"),
+      ),
+      false,
+    );
+    await page.evaluate(() => __worktreesFailure(false));
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const treeCard = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: "tree-change", exact: true }) });
+    await treeCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/hidden" })
+      .waitFor();
+    await page.close();
+  });
+});
+
+test("the Archived section lists only the current checkout when a worktree also has archived changes", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-archived-tree";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate((worktree) => {
+      __archived([
+        {
+          id: "2026-01-01-main-archive",
+          goal: null,
+          affectedAreas: [],
+          completedTasks: 1,
+          totalTasks: 1,
+        },
+      ]);
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/archived",
+          branch: "change/archived",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, {
+        archived: [
+          {
+            id: "2026-01-02-tree-archive",
+            goal: null,
+            affectedAreas: [],
+            completedTasks: 1,
+            totalTasks: 1,
+          },
+        ],
+      });
+    }, worktree);
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await panel.getByRole("button", { name: "Archived 1", exact: true }).click();
+    const mainArchived = panel
+      .locator(".change-card.archived")
+      .filter({ has: panel.getByRole("button", { name: "2026-01-01-main-archive", exact: true }) });
+    await mainArchived.waitFor();
+    assert.equal(
+      await panel.getByRole("button", { name: "2026-01-02-tree-archive", exact: true }).count(),
+      0,
+    );
+    assert.equal(
+      await page.evaluate(
+        (worktree) =>
+          __requests.some((item) => item.path === "/archived" && item.body.directory === worktree),
+        worktree,
+      ),
+      false,
+    );
+    await page.close();
+  });
+});
+
+test("Project Refresh stays immediate on listing failure and relaunches only when the source scope set changes", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-project-refresh-tree";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "Project and specs", exact: true }).click();
+    const projectPage = panel.locator(".project-page");
+    await projectPage.locator("pre").filter({ hasText: "schema: spec-driven" }).waitFor();
+    await page.waitForFunction(() =>
+      ["/specs", "/project/config/document", "/project/skills-check"].every(
+        (path) => __completed.filter((item) => item === path).length >= 1,
+      ),
+    );
+    const refresh = projectPage.getByRole("button", { name: "Refresh", exact: true });
+    const counts = async () =>
+      page.evaluate(() =>
+        Object.fromEntries(
+          ["/specs", "/project/config/document", "/project/skills-check"].map((path) => [
+            path,
+            __completed.filter((item) => item === path).length,
+          ]),
+        ),
+      );
+    const beforeFailure = await counts();
+    await page.evaluate(() => __failNextListing());
+    await refresh.click();
+    await page.waitForFunction(() =>
+      __requests.some(
+        (item) => item.path === "toast" && item.body.message.includes("Cannot check listing"),
+      ),
+    );
+    await page.waitForFunction(
+      (before) =>
+        ["/specs", "/project/config/document", "/project/skills-check"].every(
+          (path) => __completed.filter((item) => item === path).length >= before[path] + 1,
+        ),
+      beforeFailure,
+    );
+    assert.equal(await projectPage.isVisible(), true);
+    const beforeAdd = await counts();
+    await page.evaluate((worktree) => {
+      __worktrees([
+        {
+          directory: worktree,
+          name: "change/refresh",
+          branch: "change/refresh",
+          status: "ready",
+        },
+      ]);
+      __checkout(worktree, { changes: [] });
+    }, worktree);
+    await refresh.click();
+    await page.waitForFunction(
+      (before) =>
+        ["/specs", "/project/config/document", "/project/skills-check"].every(
+          (path) => __completed.filter((item) => item === path).length >= before[path] + 2,
+        ),
+      beforeAdd,
+    );
+    assert.equal(await projectPage.isVisible(), true);
+    const beforeSame = await counts();
+    await refresh.click();
+    await page.waitForFunction(
+      (before) =>
+        ["/specs", "/project/config/document", "/project/skills-check"].every(
+          (path) => __completed.filter((item) => item === path).length >= before[path] + 1,
+        ),
+      beforeSame,
+    );
+    await projectPage.locator("pre").filter({ hasText: "schema: spec-driven" }).waitFor();
+    const afterSame = await counts();
+    for (const path of ["/specs", "/project/config/document", "/project/skills-check"])
+      assert.equal(afterSame[path] - beforeSame[path], 1, path);
     await page.close();
   });
 });
