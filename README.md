@@ -3,6 +3,10 @@
 A GUI for [OpenSpec](https://openspec.dev) in OpenChamber. Pass changes to an agent and follow them
 from an idea to implementation.
 
+This repository is a fork of
+[jaythomasonprojects/openchamber-openspec](https://github.com/jaythomasonprojects/openchamber-openspec)
+that aggregates the Board across the current project checkout and its registered worktrees.
+
 ![The fictional Fart Atlas project, with changes grouped by stage and task progress.](docs/images/board-view.jpg)
 ![A Fart Atlas change with its goal, labels and proposal open.](docs/images/change-view.jpg)
 
@@ -21,7 +25,7 @@ Requires:
    ```
 
 2. In OpenChamber's **Settings > Extensions**, add
-   `https://github.com/jaythomasonprojects/openchamber-openspec.git`.
+   `https://github.com/Warani/openchamber-openspec.git`.
 3. Choose **Allow and enable** if you trust the requested permissions:
    - `prompt`: prepare workflows in the current chat.
    - `sessions`: read session activity and start workflow sessions or worktrees.
@@ -49,21 +53,30 @@ chat**; **Apply** also offers **New worktree**.
 
 ## The tour
 
-**Board.** Changes grouped by stage, with progress and workflow actions. Choose Card view, Compact
-view or List view beside Search, or through the view menu on narrow panels. Card shows full
-previews; Compact omits goals and progress captions; List keeps each change on one line. Card and
-Compact show one progress bar, following required planning artefacts first, then tasks.
+**Board.** Active changes from the current checkout, the registered project's main checkout and its
+ready worktrees are merged into one card per change name. Each card shows the most advanced
+occurrence with the task or artefact progress of that occurrence and a neutral source badge naming
+the main project or the worktree branch that holds it. Active cards are grouped into **To do**
+(Planning and Ready), **In progress** and **Complete**; **Archived** stays a collapsed section
+listing only the current checkout's archived changes. Choose Card view, Compact view or List view
+beside Search, or through the view menu on narrow panels. Card shows full previews; Compact omits
+goals and progress captions; List keeps each change on one line. Card and Compact show one progress
+bar, following required planning artefacts first, then tasks.
 
 Desktop defaults to Card, phones to Compact and tablets to List; resizing does not switch views. An
 explicit choice stays across projects on this device when the host supports device storage. Search
 includes goals omitted from List. The filter beside Search offers label conditions and a
 selection-count badge. Narrow lists hide label previews but keep More, the primary action and its
 destination arrow. When those controls cannot fit, scroll their action strip horizontally. Open
-Change for complete names and labels. Collapse stages, or use **Archive all** for completed changes.
-Use **Refresh** after agent edits.
+Change for complete names and labels. Collapse sections, or use **Archive all** for completed
+changes of the current checkout. Use **Refresh** after agent edits; worktree additions or removals
+appear on the next Refresh, context switch or create/delete load.
 
-**Change view.** Read planning documents and tasks. Edit **Goal** and **Labels**, or generate them
-with your Small Model.
+**Change view.** Read planning documents and tasks of the selected occurrence (the most advanced one
+from a card, or the occurrence linked to the session that opened it). Edit **Goal** and **Labels**,
+or generate them with your Small Model. Workflow actions, metadata saves and deletion target that
+occurrence's checkout. `New change`, Project/Specs, Settings, skills and `Archive all` stay bound to
+the current checkout.
 
 **Project page.** Select the caret beside the project name to see project-wide OpenSpec **Config**
 and **Specs**. **Sync** runs `openspec update` for the saved workflows and verifies the installed
@@ -71,8 +84,7 @@ skills. With no tools or skills configured, update cannot install missing skills
 that limitation and keeps the guidance, without initialising the existing root. Apply and Sync
 refresh skills without reloading the board; initial setup loads the new board.
 
-Having trouble?
-[Raise an issue](https://github.com/jaythomasonprojects/openchamber-openspec/issues).
+Having trouble? [Raise an issue](https://github.com/Warani/openchamber-openspec/issues).
 
 ## Contribute
 
@@ -80,11 +92,11 @@ Use Node 22.20+, npm and OpenSpec. Run `npm ci`, `npx playwright install chromiu
 `npm run check`. After extension changes, run `npm run build`, update the installation, then
 **Disable** and **Enable** it to restart the service. See [AGENTS.md](AGENTS.md).
 
-### Release branches
+### Branches
 
-We fast-forward releases through `dev` → `staging` → `main`: development, approved prereleases, then
-approved stable releases. We also use `dev` for CI troubleshooting; pushes run checks, not releases.
-See [Releasing](AGENTS.md#releasing) for the exact-commit CI gate and approval steps.
+Development happens on `change/<name>` branches in dedicated worktrees (`../worktrees/<name>`), then
+is archived through OpenSpec and merged into `main`. The upstream `dev` → `staging` → `main` release
+fast-forward flow is not used by this fork unless explicitly requested.
 
 ### Release features
 

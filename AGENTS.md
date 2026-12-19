@@ -1,4 +1,140 @@
-# OpenChamber – OpenSpec extension
+# OpenChamber – OpenSpec extension (fork Warani)
+
+Fork of `jaythomasonprojects/openchamber-openspec` with an aggregated Board for the current project
+and its registered worktrees.
+
+## OpenSpec (obligatoire)
+
+**Tout changement du code doit passer par le workflow OpenSpec.**
+
+Pas de modification directe du code sans une change OpenSpec au préalable.
+
+Les étapes utilisent les skills OpenSpec : `openspec-explore`, `openspec-propose`, `openspec-apply-change`, `openspec-archive-change`.
+
+### Fichiers d'une change
+
+```
+openspec/changes/<name>/
+├── .openspec.yaml
+├── proposal.md      # Why and What
+├── design.md        # How (architecture)
+├── tasks.md         # Checklist d'implémentation
+└── specs/           # Spécifications (behavior contract)
+```
+
+### Validation
+
+```
+openspec validate <name>
+```
+
+## Workflow agentique
+
+**La spécification est l'autorité.** Le thread principal orchestre et décide dans le cadre des specs ; les sous-agents exécutent.
+
+### Pipeline
+
+**Étape**	**Responsable**	**Sortie / vérification**
+1. Explore	Thread principal + utilisateur	Approche validée
+2. Propose	Thread principal	Change complète + `openspec validate <name>` OK
+3. Apply	Sous-agent	Code + tests dans son worktree/branch
+4. Checks locaux	Sous-agent	`npm run check` OK (lint, format, typecheck, tests, build)
+5. Ponytail review	Sous-agent vierge	Retours Must/Should/Nice
+6. Fix retours review	Sous-agent d'implémentation original (même session)	Must/Should fix = 0 ; Nice to have → issue GitHub
+7. Contrôle CI + fix CI	Sous-agent	CI verte
+8. Archive	Thread principal	`tasks.md` coché, `openspec archive <name>` (specs mises à jour), commité
+9. Merge	Thread principal	Definition of Done OK → merge dans `main`
+10. Cleanup	Thread principal	worktree et branche supprimés
+
+**L'archivage (`openspec archive <name>`) est fait avant le merge dans `main`** : la change archivée et les specs mises à jour sont ainsi incluses dans le merge.
+
+### Délégation par défaut
+
+**Toute modification de code est déléguée à un sous-agent**, même pour une petite tâche : le thread principal ne modifie jamais directement `src/`, `panel/`, `test/`, `scripts/`, les Dockerfiles ou la CI.
+
+- Créer une change OpenSpec même pour une petite tâche, puis déléguer l'apply.
+- Découper le travail par périmètre disjoint (ex. modèle / panel / tests / docs) et lancer un sous-agent par périmètre en parallèle quand c'est utile.
+- Un sous-agent par unité de travail : une change OpenSpec, un bloc de findings de review, un module dans une correction transverse.
+- Le thread principal garde : planification, briefs, vérification des diffs et des tests, archivage, merge et cleanup.
+- Les artefacts OpenSpec et la documentation (`AGENTS.md`, `README.md`) restent édités par le thread principal.
+
+### Modèle de brief de sous-agent
+
+```
+Contexte : dépôt, branche/worktree, état existant.
+Objectif : ce qui doit être fait et résultat attendu.
+Périmètre : fichiers/dossiers autorisés, fichiers interdits.
+Contraintes : règles AGENTS.md, conventions, éléments à ne pas toucher.
+Vérification : commandes exactes à exécuter (tests, npm run check, build, fmt).
+Livraison : commit/push sur la branche ou ne pas commit/push ; résultat attendu dans la réponse.
+```
+
+### Autonomie
+
+- **La spec couvre la décision** → le thread principal décide et exécute seul (y compris merge, architecture, décisions irréversibles).
+- **La spec est muette ou ambiguë** → poser la question à l'utilisateur (une question à la fois, outil question), puis reporter la décision dans `design.md` / `specs/`.
+- **Ne rien présumer.**
+
+### Interdits
+
+- Merger avec une CI rouge ou une review non traitée
+- Modifier du code hors d'une change OpenSpec
+- Modifier du code directement dans le thread principal (toute modification de code est déléguée à un sous-agent)
+- Force push
+
+### Definition of Done
+
+Une change est prête à être mergée quand :
+
+- `openspec validate <name>` passe
+- `npm run check` passe : lint, `format:check`, typecheck, tests complets et build
+- Chaque nouveau scénario de spec est couvert par un test unitaire ou d'intégration (seams existants : `test/model.test.mjs`, `test/resources.test.mjs`, `test/contracts.test.mjs`, `test/service.test.mjs`, `test/panel.test.mjs`, `test/integration.test.mjs`)
+- Chaque parcours utilisateur ajouté/modifié est couvert par les tests navigateur Playwright de `test/panel.test.mjs` / `test/integration.test.mjs`
+- Les bundles suivis `panel/main.js`, `panel/status.js` et `service/main.js` sont reconstruits (`npm run build`) et commités
+- Code formaté (`prettier`, `gofmt` n'est pas applicable ici)
+- Ponytail review passée, Must fix / Should fix traités, Nice to have tracés en issue GitHub
+- CI verte sur la branche
+- `tasks.md` coché et change archivée (`openspec archive <name>`) — **avant le merge**
+
+La couverture ≥ 90 % reste l'objectif de qualité ; ce fork n'a pas encore de commande de couverture dédiée (aucun `test:coverage` dans `package.json`) : le signaler explicitement dans le rapport de vérification tant qu'un change dédié ne l'a pas ajoutée.
+
+Après le merge : supprimer le worktree et la branche (voir Nettoyage des worktrees).
+
+## Branches et worktrees
+
+**Chaque change est faite dans sa propre branch et son propre worktree par un sous-agent.**
+
+Cela permet de paralléliser le travail et d'éviter les conflits.
+
+1. **Créer la branch** depuis `main` : `git checkout -b change/<name>`
+2. **Créer le worktree** : `git worktree add ../worktrees/<name> change/<name>`
+3. **Lier les dépendances** : `python3 scripts/setup_worktree.py` (ou `uv run --no-project scripts/setup_worktree.py`) dans le worktree
+4. **Travailler dans le worktree** : `cd /home/lpu/workspace/worktrees/<name>`
+5. **Commit et push** : le sous-agent commit dans sa branch et la pousse (`git push -u origin change/<name>`)
+
+### Nettoyage des worktrees
+
+Après le merge dans `main`, le worktree doit être supprimé :
+
+```
+git checkout main
+git worktree remove ../worktrees/<name>
+git branch -d change/<name>
+git push origin --delete change/<name>   # optionnel
+```
+
+**Pourquoi ?**
+
+- Évite d'accumuler des worktrees inutiles
+- Garde le repository propre
+- Évite les conflits de ports entre les worktrees
+
+### Conventions git
+
+- **Commits** : conventionnels (`feat:`, `fix:`, `test:`, `docs:`, `chore:`)
+- **Branches** : `change/<name>`
+- **Branche principale** : `main` (le fork n'utilise pas `master`)
+- **Remotes** : `origin` = `https://github.com/Warani/openchamber-openspec.git`, `upstream` = `https://github.com/jaythomasonprojects/openchamber-openspec.git`
 
 ## Setup and verification
 
@@ -53,12 +189,12 @@
   measuring or opening menus, with the listener registered before the first change. Native macOS can
   deliver it after `setViewportSize` returns, and SDK menus close on window resize. The event
   synchronises the frame's dimensions and resize handling only, not touch media or coarse styling.
-- Use `dev` for GitHub Actions troubleshooting, with no dedicated CI branch. After an approved push,
-  inspect failures with `gh run view <run-id> --log-failed` and verify fixes on Windows and macOS.
-  `.github/workflows/verify.yml` defines the suite, versions and installation checks.
-- **Setup: worktree** runs `uv run --no-project scripts/setup_worktree.py` (Python 3.12+) and links
-  only `node_modules` from the main checkout. Installs affect every linked worktree; use separate
-  dependencies when branches differ.
+- `.github/workflows/verify.yml` defines the CI suite, versions and installation checks. Inspect
+  failures with `gh run view <run-id> --log-failed` and verify fixes before merging into `main`.
+- **Setup: worktree** runs `python3 scripts/setup_worktree.py` (or
+  `uv run --no-project scripts/setup_worktree.py`, Python 3.12+) and links only `node_modules` from
+  the main checkout. Installs affect every linked worktree; use separate dependencies when branches
+  differ.
 - Commit `openspec/` so worktrees pick up planning through Git. **New worktree** uses the host's
   default base, so commit the change on that base branch first.
 - To share uncommitted planning, use the project's setup hook to link each worktree's `openspec/` to
@@ -69,15 +205,19 @@
 - `src/panel.ts` applies the SDK theme before showing the panel. `src/panel/client.ts` uses the SDK
   service bridge, never direct CLI execution or browser HTTP. `src/panel/controller.ts` owns
   context, selection, read scheduling, and workflow actions; `src/panel/resources.ts` retains reads
-  scoped by directory/root/planning target/change.
+  scoped by directory/root/planning target/change. The Board aggregates the current checkout, the
+  registered project's main checkout and its ready registered worktrees, merging occurrences by
+  change name (`src/model.ts`); detail, workflows and delete target the selected occurrence while
+  `New change`, Project/Specs, Settings, skills, Archived listing and `Archive all` stay on the
+  current checkout.
 - Current-chat workflow actions prepare unsent drafts. **Run in new worktree** and confirmed
   **archive all** create sessions and submit their prompts through the SDK.
 - Views own mounted DOM and SDK UI handles. Dispose their handles; theme changes and ordinary
   refreshes must not replace the search or detail shells and lose focus, caret, or scroll position.
-- `src/contracts.ts` validates the private protocol; `src/model.ts` derives stages. `src/service.ts`
-  starts the host-managed service. `src/service/http.ts` owns authentication and request bounds;
-  `src/service/openspec.ts` owns scoped CLI translation and safe paths; `src/service/cli.ts` runs
-  processes.
+- `src/contracts.ts` validates the private protocol; `src/model.ts` derives stages and merges
+  occurrences. `src/service.ts` starts the host-managed service. `src/service/http.ts` owns
+  authentication and request bounds; `src/service/openspec.ts` owns scoped CLI translation and safe
+  paths; `src/service/cli.ts` runs processes.
 - The extension manifest is `package.json`'s `openchamber` field. `service/package.json` only keeps
   the generated service CommonJS inside this ESM repository.
 - `panel/main.js` and `service/main.js` are tracked, generated installable bundles. Rebuild both
@@ -126,7 +266,6 @@
 - Use the loopback-only **Development host** for local live checks, including Small Model
   generation. It is passwordless unless local credentials configure sign-in. Treat external-device
   acceptance separately.
-
 - Update/reinstall the extension to pick up checkout changes, then **Disable** and **Enable** it in
   **Settings > Extensions**; confirm **Enabled**. Reloading the iframe does not restart the service.
 - The OpenChamber browser tool cannot inspect the extension iframe. Use Playwright in its own
@@ -147,31 +286,10 @@
 
 ## Releasing
 
-Fast-forward `dev` → `staging` → `main`: development, approved prereleases, then approved stable
-releases. Keep next-release features out of `dev` during RC testing. Ask before tagging, pushing or
-creating a GitHub Release; branch pushes run Verify only. Published tags stay unchanged.
-
-1. On clean, committed `dev`, use locked dependencies, the CLI version in the workflow and a passing
-   CLI 2.0 floor check (above). Run `npm version <approved-version> --no-git-tag-version`, keeping
-   lifecycle hooks enabled and avoiding `--force`. For the next RC, use
-   `npm version prerelease --preid=rc --no-git-tag-version`. Commit version files and rebuilt
-   bundles, inspect the commit and confirm the checkout is clean.
-2. Push only `dev`, without a tag. Find the exact commit's Verify run with
-   `gh run list --workflow Verify --branch dev --commit <sha>` and wait with
-   `gh run watch <run-id> --exit-status`. Require matching `headSha` and successful Windows/macOS
-   jobs, including both launcher checks. Fix failures, repeat applicable local checks and push
-   again, keeping the unpublished candidate's version. Create the tag only after the final SHA
-   passes.
-3. For a prerelease, use `git merge --ff-only <sha>` on local `staging` to reach that tested SHA
-   (create the branch there if absent). Confirm its SHA, create the approved annotated tag there,
-   then use `git push --atomic origin staging vX.Y.Z-rc.N`. Alpha and beta builds use the same path.
-   Leave `main` unchanged; resolve any divergence rather than merging or force-pushing promotions.
-4. For an explicitly approved stable release, prepare the suffix-free version on `dev` through steps
-   1–2. Fast-forward `staging` to the tested SHA, then `main` from `staging`, using
-   `git merge --ff-only` on each destination. Confirm both SHAs, create the approved annotated
-   stable tag, then use `git push --atomic origin staging main vX.Y.Z`.
-5. Label merged PRs using `.github/release.yml` and write highlights outside the checkout: what is
-   new, what comes next, and the roadmap issue link. After separate Release approval, use
-   `gh release create <tag> --verify-tag --generate-notes --notes-file <highlights-file>`, adding
-   `--target staging --prerelease` for prereleases or `--target main` for stable releases. Review
-   the published notes; RC notes describe the feature freeze and testing before stable promotion.
+- The fork's mainline is `main`; changes land there only after archive and green checks.
+- Ask before tagging, pushing a tag or creating a GitHub Release. Upstream uses `dev` → `staging` →
+  `main` fast-forward releases; the fork does not follow those upstream branches unless asked.
+- When a release is approved, use locked dependencies and run the upstream Verify workflow checks
+  (`.github/workflows/verify.yml`) on the exact commit, rebuild tracked bundles, update the version
+  with `npm version <approved-version> --no-git-tag-version`, commit version files and bundles, and
+  create the annotated tag only after the final commit passes.
