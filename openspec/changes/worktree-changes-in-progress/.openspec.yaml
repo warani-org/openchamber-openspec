@@ -1,0 +1,8 @@
+schema: spec-driven
+created: 2026-12-26
+goal:
+  Treat active changes present in a dedicated ready worktree as In progress, even when no task
+  is checked yet, and prefer the worktree occurrence on ties so its branch is shown.
+affected_areas:
+  - feature
+  - 1.6.0
