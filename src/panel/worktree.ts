@@ -139,7 +139,7 @@ export async function resolveChangeSources(
   if (!seen.has(directory)) {
     const record = trees.find((tree) => tree.directory === directory);
     add({
-      kind: record ? "worktree" : "checkout",
+      kind: record?.status === "ready" ? "worktree" : "checkout",
       label: record ? worktreeLabel(record) : directoryName(directory),
       directory,
     });

@@ -189,18 +189,30 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
   function sourceForScope(target: Scope): ChangeSource | undefined {
     return sources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(target))?.source;
   }
+  function sourceOccurrences(changeId: string): Occurrence<Scope>[] {
+    const map = occurrences.get(changeId);
+    if (!map?.size) return [];
+    const entries: Occurrence<Scope>[] = [];
+    for (const loaded of sources) {
+      const occurrence = map.get(scopeKeyOf(loaded.scope));
+      if (occurrence) entries.push({ ...occurrence, source: loaded.source });
+    }
+    return entries;
+  }
+  function usableOccurrences(changeId: string): Occurrence<Scope>[] {
+    const entries = sourceOccurrences(changeId);
+    const usable = entries.filter((item) => {
+      const key = occurrenceKey(item.scope, changeId);
+      return !failedOccurrences.has(key) && !unavailableOccurrences.has(key);
+    });
+    return usable.length ? usable : entries;
+  }
   function displayedOccurrence(changeId: string, target: Scope | null | undefined) {
     if (!target) return undefined;
-    const map = occurrences.get(changeId);
-    if (!map?.size) return undefined;
     const key = scopeKeyOf(target);
-    const displayed = promoteDisplayedOccurrences(
-      [...map.values()].map((occurrence) => ({
-        ...occurrence,
-        source: sourceForScope(occurrence.scope) ?? occurrence.source,
-      })),
-    );
-    return displayed.find((item) => scopeKeyOf(item.scope) === key);
+    const displayedFor = (entries: Occurrence<Scope>[]) =>
+      promoteDisplayedOccurrences(entries).find((item) => scopeKeyOf(item.scope) === key);
+    return displayedFor(usableOccurrences(changeId)) ?? displayedFor(sourceOccurrences(changeId));
   }
   function deleteOccurrence(changeId: string, target: Scope): boolean {
     const map = occurrences.get(changeId);
@@ -242,29 +254,13 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         staleOccurrences.add(occurrenceKey(occurrence.scope, id));
   }
   function rebuildChanges() {
-    const grouped = new Map<string, Occurrence<Scope>[]>();
-    for (const loaded of sources) {
-      const key = scopeKeyOf(loaded.scope);
-      for (const [id, map] of occurrences) {
-        const occurrence = map.get(key);
-        if (!occurrence) continue;
-        let entries = grouped.get(id);
-        if (!entries) {
-          entries = [];
-          grouped.set(id, entries);
-        }
-        entries.push({ ...occurrence, source: loaded.source });
-      }
-    }
     const list: Occurrence<Scope>[] = [];
-    for (const [id, entries] of grouped) {
-      const usable = entries.filter((item) => {
-        const key = occurrenceKey(item.scope, id);
-        return !failedOccurrences.has(key) && !unavailableOccurrences.has(key);
-      });
-      list.push(...(usable.length ? usable : entries));
-    }
+    for (const id of occurrences.keys()) list.push(...usableOccurrences(id));
     changes = mergeOccurrences(list);
+    if (selectedChange && selectedScope && !selectedArchived) {
+      const displayed = displayedOccurrence(selectedChange.id, selectedScope);
+      if (displayed) selectedChange = displayed.change;
+    }
     staleIds = new Set(
       changes
         .filter((item) => staleOccurrences.has(occurrenceKey(item.scope, item.id)))

@@ -4401,7 +4401,7 @@ ${GUEST_UI_LOOK_CSS}`;
     if (!seen.has(directory)) {
       const record2 = trees.find((tree) => tree.directory === directory);
       add({
-        kind: record2 ? "worktree" : "checkout",
+        kind: record2?.status === "ready" ? "worktree" : "checkout",
         label: record2 ? worktreeLabel(record2) : directoryName(directory),
         directory
       });
@@ -11575,18 +11575,29 @@ Check archival prerequisites, including verification and spec synchronisation; d
     function sourceForScope(target) {
       return sources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(target))?.source;
     }
+    function sourceOccurrences(changeId) {
+      const map = occurrences.get(changeId);
+      if (!map?.size) return [];
+      const entries2 = [];
+      for (const loaded of sources) {
+        const occurrence = map.get(scopeKeyOf(loaded.scope));
+        if (occurrence) entries2.push({ ...occurrence, source: loaded.source });
+      }
+      return entries2;
+    }
+    function usableOccurrences(changeId) {
+      const entries2 = sourceOccurrences(changeId);
+      const usable = entries2.filter((item) => {
+        const key = occurrenceKey(item.scope, changeId);
+        return !failedOccurrences.has(key) && !unavailableOccurrences.has(key);
+      });
+      return usable.length ? usable : entries2;
+    }
     function displayedOccurrence(changeId, target) {
       if (!target) return void 0;
-      const map = occurrences.get(changeId);
-      if (!map?.size) return void 0;
       const key = scopeKeyOf(target);
-      const displayed = promoteDisplayedOccurrences(
-        [...map.values()].map((occurrence) => ({
-          ...occurrence,
-          source: sourceForScope(occurrence.scope) ?? occurrence.source
-        }))
-      );
-      return displayed.find((item) => scopeKeyOf(item.scope) === key);
+      const displayedFor = (entries2) => promoteDisplayedOccurrences(entries2).find((item) => scopeKeyOf(item.scope) === key);
+      return displayedFor(usableOccurrences(changeId)) ?? displayedFor(sourceOccurrences(changeId));
     }
     function deleteOccurrence(changeId, target) {
       const map = occurrences.get(changeId);
@@ -11628,29 +11639,13 @@ Check archival prerequisites, including verification and spec synchronisation; d
           staleOccurrences.add(occurrenceKey(occurrence.scope, id));
     }
     function rebuildChanges() {
-      const grouped = /* @__PURE__ */ new Map();
-      for (const loaded of sources) {
-        const key = scopeKeyOf(loaded.scope);
-        for (const [id, map] of occurrences) {
-          const occurrence = map.get(key);
-          if (!occurrence) continue;
-          let entries2 = grouped.get(id);
-          if (!entries2) {
-            entries2 = [];
-            grouped.set(id, entries2);
-          }
-          entries2.push({ ...occurrence, source: loaded.source });
-        }
-      }
       const list = [];
-      for (const [id, entries2] of grouped) {
-        const usable = entries2.filter((item) => {
-          const key = occurrenceKey(item.scope, id);
-          return !failedOccurrences.has(key) && !unavailableOccurrences.has(key);
-        });
-        list.push(...usable.length ? usable : entries2);
-      }
+      for (const id of occurrences.keys()) list.push(...usableOccurrences(id));
       changes = mergeOccurrences(list);
+      if (selectedChange && selectedScope && !selectedArchived) {
+        const displayed = displayedOccurrence(selectedChange.id, selectedScope);
+        if (displayed) selectedChange = displayed.change;
+      }
       staleIds = new Set(
         changes.filter((item) => staleOccurrences.has(occurrenceKey(item.scope, item.id))).map((item) => item.id)
       );
