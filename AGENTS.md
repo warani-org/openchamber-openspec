@@ -207,9 +207,10 @@ git push origin --delete change/<name>   # optionnel
   context, selection, read scheduling, and workflow actions; `src/panel/resources.ts` retains reads
   scoped by directory/root/planning target/change. The Board aggregates the current checkout, the
   registered project's main checkout and its ready registered worktrees, merging occurrences by
-  change name (`src/model.ts`); detail, workflows and delete target the selected occurrence while
-  `New change`, Project/Specs, Settings, skills, Archived listing and `Archive all` stay on the
-  current checkout.
+  change name (`src/model.ts`); a non-complete change with an occurrence in a ready worktree
+  displays `In progress` and prefers that worktree on equal progress. Detail, workflows and delete
+  target the selected occurrence while `New change`, Project/Specs, Settings, skills, Archived
+  listing and `Archive all` stay on the current checkout.
 - Current-chat workflow actions prepare unsent drafts. **Run in new worktree** and confirmed
   **archive all** create sessions and submit their prompts through the SDK.
 - Views own mounted DOM and SDK UI handles. Dispose their handles; theme changes and ordinary

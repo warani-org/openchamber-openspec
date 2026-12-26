@@ -56,12 +56,15 @@ chat**; **Apply** also offers **New worktree**.
 **Board.** Active changes from the current checkout, the registered project's main checkout and its
 ready worktrees are merged into one card per change name. Each card shows the most advanced
 occurrence with the task or artefact progress of that occurrence and a neutral source badge naming
-the main project or the worktree branch that holds it. Active cards are grouped into **To do**
-(Planning and Ready), **In progress** and **Complete**; **Archived** stays a collapsed section
-listing only the current checkout's archived changes. Choose Card view, Compact view or List view
-beside Search, or through the view menu on narrow panels. Card shows full previews; Compact omits
-goals and progress captions; List keeps each change on one line. Card and Compact show one progress
-bar, following required planning artefacts first, then tasks.
+the main project or the worktree branch that holds it. A change present in a ready worktree is shown
+in **In progress** even when no task is checked yet, unless one occurrence is **Complete**; on equal
+progress the worktree occurrence is preferred, so its branch is the source and Change and workflow
+actions target that worktree. Active cards are grouped into **To do** (Planning and Ready without a
+worktree), **In progress** and **Complete**; **Archived** stays a collapsed section listing only the
+current checkout's archived changes. Choose Card view, Compact view or List view beside Search, or
+through the view menu on narrow panels. Card shows full previews; Compact omits goals and progress
+captions; List keeps each change on one line. Card and Compact show one progress bar, following
+required planning artefacts first, then tasks.
 
 Desktop defaults to Card, phones to Compact and tablets to List; resizing does not switch views. An
 explicit choice stays across projects on this device when the host supports device storage. Search
