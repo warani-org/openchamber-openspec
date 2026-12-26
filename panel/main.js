@@ -2823,13 +2823,35 @@ ${GUEST_UI_LOOK_CSS}`;
     progress: 2,
     complete: 3
   };
+  var sourceRank = {
+    worktree: 0,
+    project: 1,
+    checkout: 2
+  };
   function taskRatio(completedTasks, totalTasks) {
     return totalTasks === 0 ? 0 : completedTasks / totalTasks;
+  }
+  function compareText(left, right) {
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
+  function promoteDisplayedOccurrences(occurrences) {
+    const promote = occurrences.some(
+      ({ source, change }) => source.kind === "worktree" && change.stage !== "complete"
+    );
+    return occurrences.map((occurrence) => ({
+      ...occurrence,
+      change: {
+        ...occurrence.change,
+        stage: promote && occurrence.change.stage !== "complete" ? "progress" : occurrence.change.stage
+      }
+    }));
   }
   function compareOccurrences(left, right) {
     const leftChange = left.occurrence.change;
     const rightChange = right.occurrence.change;
-    return stageRank[rightChange.stage] - stageRank[leftChange.stage] || taskRatio(rightChange.completedTasks, rightChange.totalTasks) - taskRatio(leftChange.completedTasks, leftChange.totalTasks) || rightChange.completedTasks - leftChange.completedTasks || taskRatio(rightChange.completedArtifacts, rightChange.totalArtifacts) - taskRatio(leftChange.completedArtifacts, leftChange.totalArtifacts) || left.sourceIndex - right.sourceIndex;
+    const leftSource = left.occurrence.source;
+    const rightSource = right.occurrence.source;
+    return stageRank[rightChange.stage] - stageRank[leftChange.stage] || taskRatio(rightChange.completedTasks, rightChange.totalTasks) - taskRatio(leftChange.completedTasks, leftChange.totalTasks) || rightChange.completedTasks - leftChange.completedTasks || taskRatio(rightChange.completedArtifacts, rightChange.totalArtifacts) - taskRatio(leftChange.completedArtifacts, leftChange.totalArtifacts) || sourceRank[leftSource.kind] - sourceRank[rightSource.kind] || (leftSource.kind === "worktree" && rightSource.kind === "worktree" ? compareText(leftSource.label, rightSource.label) || compareText(leftSource.directory, rightSource.directory) : 0) || left.sourceIndex - right.sourceIndex;
   }
   function mergeOccurrences(occurrences) {
     const groups = /* @__PURE__ */ new Map();
@@ -2844,7 +2866,8 @@ ${GUEST_UI_LOOK_CSS}`;
     });
     const merged = [];
     for (const [id, entries2] of groups) {
-      const sorted = [...entries2].sort(compareOccurrences);
+      const displayed = promoteDisplayedOccurrences(entries2.map((entry) => entry.occurrence));
+      const sorted = displayed.map((occurrence, index) => ({ occurrence, sourceIndex: entries2[index].sourceIndex })).sort(compareOccurrences);
       const winner = sorted[0].occurrence;
       merged.push({
         id,
@@ -10244,7 +10267,7 @@ Report archived, skipped and blocked changes with reasons. If none qualify, make
   };
   var package_default = {
     name: "openchamber-openspec",
-    version: "1.5.0",
+    version: "1.6.0",
     private: true,
     type: "module",
     scripts: {
@@ -11552,6 +11575,19 @@ Check archival prerequisites, including verification and spec synchronisation; d
     function sourceForScope(target) {
       return sources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(target))?.source;
     }
+    function displayedOccurrence(changeId, target) {
+      if (!target) return void 0;
+      const map = occurrences.get(changeId);
+      if (!map?.size) return void 0;
+      const key = scopeKeyOf(target);
+      const displayed = promoteDisplayedOccurrences(
+        [...map.values()].map((occurrence) => ({
+          ...occurrence,
+          source: sourceForScope(occurrence.scope) ?? occurrence.source
+        }))
+      );
+      return displayed.find((item) => scopeKeyOf(item.scope) === key);
+    }
     function deleteOccurrence(changeId, target) {
       const map = occurrences.get(changeId);
       if (!map) return false;
@@ -12021,20 +12057,21 @@ Check archival prerequisites, including verification and spec synchronisation; d
                   (item) => !(item.id === derived.id && sameScopeKey(item.scope, loaded.scope))
                 );
                 if (!selectedArchived && selectedChange?.id === derived.id && sameScopeKey(selectedScope, loaded.scope)) {
-                  selectedChange = derived;
+                  const displayed = displayedOccurrence(derived.id, loaded.scope)?.change ?? derived;
+                  selectedChange = displayed;
                   selectedScope = loaded.scope;
                   selectedSource = loaded.source;
                   if (refresh) {
-                    const owner = taskArtifact(derived);
-                    const valid = activeView === "tasks" || derived.artifacts.some((item) => item.id === selectedArtifact);
+                    const owner = taskArtifact(displayed);
+                    const valid = activeView === "tasks" || displayed.artifacts.some((item) => item.id === selectedArtifact);
                     if (!valid) {
-                      const first = derived.artifacts.find(
-                        (item) => item.id !== owner && derived.documents?.some((document2) => document2.artifactId === item.id)
+                      const first = displayed.artifacts.find(
+                        (item) => item.id !== owner && displayed.documents?.some((document2) => document2.artifactId === item.id)
                       );
-                      selectedArtifact = first?.id ?? derived.artifacts[0]?.id ?? "";
+                      selectedArtifact = first?.id ?? displayed.artifacts[0]?.id ?? "";
                       activeView = selectedArtifact === owner || !selectedArtifact ? "tasks" : "document";
                     }
-                    startContent(derived);
+                    startContent(displayed);
                   }
                 }
               } catch (caught) {
@@ -12255,7 +12292,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       startContent(selectedChange);
     }
     async function preparePrompt(change, captured, originatingEpoch, intent, originatingSession = sessionId, originatingSessionGeneration = sessionGeneration) {
-      const current = occurrenceOf(change.id, captured)?.change;
+      const current = displayedOccurrence(change.id, captured)?.change;
       const [workflow, destination] = intent.split(":");
       if (!captured || !scopeLoaded(captured) || epoch !== originatingEpoch || sessionId !== originatingSession || sessionGeneration !== originatingSessionGeneration || occurrenceUnavailable(change.id, captured) || !current || current.stage !== change.stage || !stageWorkflows(current.stage, availableWorkflows(skills)).includes(workflow) || !workflowDestinations(workflow).includes(destination))
         return;
@@ -12296,7 +12333,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
       const expectedSessionGeneration = sessionGeneration;
       const opening = projectSelection;
       const current = (launched = false) => {
-        const occurrence = target.kind === "change" ? occurrenceOf(target.change.id, captured) : null;
+        const occurrence = target.kind === "change" ? displayedOccurrence(target.change.id, captured) : null;
         return !disposed && (target.kind === "project" ? scope === captured : scopeLoaded(captured)) && epoch === originatingEpoch && sessionId === expectedSession && sessionGeneration === expectedSessionGeneration && (target.kind === "project" ? launched || projectOpen && projectSelection === opening : !occurrenceUnavailable(target.change.id, captured) && !!occurrence && occurrence.change.stage === target.change.stage && stageWorkflows(occurrence.change.stage, availableWorkflows(skills)).includes(
           target.workflow
         ));
@@ -12439,8 +12476,10 @@ Check archival prerequisites, including verification and spec synchronisation; d
             change: { ...occurrence.change, ...result }
           });
         rebuildChanges();
-        if (!selectedArchived && selectedChange?.id === change.id && sameScopeKey(selectedScope, captured))
-          selectedChange = { ...selectedChange, ...result };
+        if (!selectedArchived && selectedChange?.id === change.id && sameScopeKey(selectedScope, captured)) {
+          const displayed = displayedOccurrence(change.id, captured);
+          selectedChange = displayed ? displayed.change : { ...selectedChange, ...result };
+        }
         render();
       }
       if (reconciled) {
@@ -12620,7 +12659,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
     function openDetail(change, targetScope, targetSource, originatingEpoch) {
       if (!targetScope || epoch !== originatingEpoch || !scopeLoaded(targetScope) || occurrenceUnavailable(change.id, targetScope))
         return;
-      const occurrence = occurrenceOf(change.id, targetScope);
+      const occurrence = displayedOccurrence(change.id, targetScope);
       if (!occurrence) return;
       if (projectOpen) {
         projectOpen = false;
@@ -13187,7 +13226,7 @@ Check archival prerequisites, including verification and spec synchronisation; d
             planning: request.planning
           });
           const requestScope = sources.find((item) => scopeKeyOf(item.scope) === requestKey)?.scope;
-          const occurrence = requestScope ? occurrenceOf(request.change, requestScope) : void 0;
+          const occurrence = requestScope ? displayedOccurrence(request.change, requestScope) : void 0;
           if (!merged || !requestScope || !occurrence || staleIds.has(merged.id) || occurrenceUnavailable(request.change, requestScope))
             throw new Error("This change is unavailable or stale. Refresh before opening it.");
           openDetail(

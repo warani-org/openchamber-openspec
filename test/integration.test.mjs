@@ -882,12 +882,15 @@ for (const shared of [false, true])
 test("aggregated board merges a ready worktree checkout through the real CLI and reads its detail", async (t) => {
   await withProjects(async (main, worktree) => {
     const change = "episode-voices";
+    const drafts = "episode-storyboard-drafts";
     await fixtureChange(main, change, "Main checkout goal");
     await fixtureChange(worktree, change, "Worktree checkout goal");
-    const taskLines = (checked) =>
+    await fixtureChange(main, drafts, "Main storyboard goal");
+    await fixtureChange(worktree, drafts, "Worktree storyboard goal");
+    const taskLines = (length, checked) =>
       "# Tasks\n\n" +
       Array.from(
-        { length: 16 },
+        { length },
         (_, index) => `- [${checked ? "x" : " "}] ${index + 1}.1 Task ${index + 1}\n`,
       ).join("");
     for (const [directoryRoot, checked, proposalText] of [
@@ -895,11 +898,25 @@ test("aggregated board merges a ready worktree checkout through the real CLI and
       [worktree, true, "Worktree proposal content"],
     ]) {
       const changeDirectory = join(directoryRoot, "openspec", "changes", change);
-      await writeFile(join(changeDirectory, "tasks.md"), taskLines(checked));
+      await writeFile(join(changeDirectory, "tasks.md"), taskLines(16, checked));
       await writeFile(join(changeDirectory, "proposal.md"), `# Proposal\n\n${proposalText}\n`);
       await writeFile(join(changeDirectory, "design.md"), "# Design\n");
       await mkdir(join(changeDirectory, "specs", "first"), { recursive: true });
       await writeFile(join(changeDirectory, "specs", "first", "spec.md"), "# Episode voices\n");
+    }
+    for (const [directoryRoot, proposalText] of [
+      [main, "Main storyboard proposal"],
+      [worktree, "Worktree storyboard proposal"],
+    ]) {
+      const changeDirectory = join(directoryRoot, "openspec", "changes", drafts);
+      await writeFile(join(changeDirectory, "tasks.md"), taskLines(15, false));
+      await writeFile(join(changeDirectory, "proposal.md"), `# Proposal\n\n${proposalText}\n`);
+      await writeFile(join(changeDirectory, "design.md"), "# Design\n");
+      await mkdir(join(changeDirectory, "specs", "first"), { recursive: true });
+      await writeFile(
+        join(changeDirectory, "specs", "first", "spec.md"),
+        "# Episode storyboard drafts\n",
+      );
     }
     let livePage;
     const service = createOpenSpecService(
@@ -1056,10 +1073,19 @@ test("aggregated board merges a ready worktree checkout through the real CLI and
       const card = panelFrame.locator(".change-card").filter({
         has: panelFrame.getByRole("button", { name: change, exact: true }),
       });
+      const draftsCard = panelFrame.locator(".change-card").filter({
+        has: panelFrame.getByRole("button", { name: drafts, exact: true }),
+      });
       await card.getByRole("button", { name: change, exact: true }).waitFor({ timeout: 30000 });
-      assert.equal(await panelFrame.locator(".change-card").count(), 1);
+      await draftsCard
+        .getByRole("button", { name: drafts, exact: true })
+        .waitFor({ timeout: 30000 });
+      assert.equal(await panelFrame.locator(".change-card").count(), 2);
       await panelFrame
         .getByRole("button", { name: "Complete 1", exact: true })
+        .waitFor({ timeout: 30000 });
+      await panelFrame
+        .getByRole("button", { name: "In progress 1", exact: true })
         .waitFor({ timeout: 30000 });
       assert.equal(
         await card.locator(".source-badge .oc-sdk-badge").innerText(),
@@ -1070,13 +1096,37 @@ test("aggregated board merges a ready worktree checkout through the real CLI and
         .getByRole("progressbar", { name: "16 of 16 tasks complete", exact: true })
         .waitFor();
       assert.equal(
+        await draftsCard.locator(".source-badge .oc-sdk-badge").innerText(),
+        "change/aggregate",
+      );
+      assert.equal(await draftsCard.locator(".card-goal").innerText(), "Worktree storyboard goal");
+      await draftsCard
+        .getByRole("progressbar", { name: "0 of 15 tasks complete", exact: true })
+        .waitFor();
+      assert.equal(
+        await draftsCard.getByRole("button", { name: "Apply", exact: true }).isEnabled(),
+        true,
+      );
+      assert.equal(
         await panelFrame.locator(".board-tally").innerText(),
-        "1 changes · 16 of 16 tasks complete",
+        "2 changes · 16 of 31 tasks complete",
       );
       await card.getByRole("button", { name: change, exact: true }).click();
       await panelFrame
         .getByText("Worktree proposal content", { exact: true })
         .waitFor({ timeout: 30000 });
+      assert.equal(
+        await panelFrame.locator(".detail .source-badge .oc-sdk-badge").innerText(),
+        "change/aggregate",
+      );
+      await panelFrame.getByRole("tab", { name: /Tasks · Written/ }).click();
+      await panelFrame.getByText("1.1 Task 1", { exact: true }).waitFor({ timeout: 30000 });
+      await panelFrame.getByRole("button", { name: "Back to changes", exact: true }).click();
+      await draftsCard.getByRole("button", { name: drafts, exact: true }).click();
+      await panelFrame
+        .getByText("Worktree storyboard proposal", { exact: true })
+        .waitFor({ timeout: 30000 });
+      assert.equal(await panelFrame.locator(".detail .stage-label").innerText(), "In progress");
       assert.equal(
         await panelFrame.locator(".detail .source-badge .oc-sdk-badge").innerText(),
         "change/aggregate",

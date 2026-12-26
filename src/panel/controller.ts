@@ -3,6 +3,7 @@ import {
   deriveChange,
   mergeListings,
   mergeOccurrences,
+  promoteDisplayedOccurrences,
   type ChangeSource,
   type DerivedChange,
   type ListedChange,
@@ -187,6 +188,19 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
   }
   function sourceForScope(target: Scope): ChangeSource | undefined {
     return sources.find((item) => scopeKeyOf(item.scope) === scopeKeyOf(target))?.source;
+  }
+  function displayedOccurrence(changeId: string, target: Scope | null | undefined) {
+    if (!target) return undefined;
+    const map = occurrences.get(changeId);
+    if (!map?.size) return undefined;
+    const key = scopeKeyOf(target);
+    const displayed = promoteDisplayedOccurrences(
+      [...map.values()].map((occurrence) => ({
+        ...occurrence,
+        source: sourceForScope(occurrence.scope) ?? occurrence.source,
+      })),
+    );
+    return displayed.find((item) => scopeKeyOf(item.scope) === key);
   }
   function deleteOccurrence(changeId: string, target: Scope): boolean {
     const map = occurrences.get(changeId);
@@ -720,25 +734,26 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
                 selectedChange?.id === derived.id &&
                 sameScopeKey(selectedScope, loaded.scope)
               ) {
-                selectedChange = derived;
+                const displayed = displayedOccurrence(derived.id, loaded.scope)?.change ?? derived;
+                selectedChange = displayed;
                 selectedScope = loaded.scope;
                 selectedSource = loaded.source;
                 if (refresh) {
-                  const owner = taskArtifact(derived);
+                  const owner = taskArtifact(displayed);
                   const valid =
                     activeView === "tasks" ||
-                    derived.artifacts.some((item) => item.id === selectedArtifact);
+                    displayed.artifacts.some((item) => item.id === selectedArtifact);
                   if (!valid) {
-                    const first = derived.artifacts.find(
+                    const first = displayed.artifacts.find(
                       (item) =>
                         item.id !== owner &&
-                        derived.documents?.some((document) => document.artifactId === item.id),
+                        displayed.documents?.some((document) => document.artifactId === item.id),
                     );
-                    selectedArtifact = first?.id ?? derived.artifacts[0]?.id ?? "";
+                    selectedArtifact = first?.id ?? displayed.artifacts[0]?.id ?? "";
                     activeView =
                       selectedArtifact === owner || !selectedArtifact ? "tasks" : "document";
                   }
-                  startContent(derived);
+                  startContent(displayed);
                 }
               }
             } catch (caught) {
@@ -1006,7 +1021,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     originatingSession: string | null = sessionId,
     originatingSessionGeneration = sessionGeneration,
   ) {
-    const current = occurrenceOf(change.id, captured)?.change;
+    const current = displayedOccurrence(change.id, captured)?.change;
     const [workflow, destination] = intent.split(":") as [Workflow, Destination];
     if (
       !captured ||
@@ -1070,7 +1085,8 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
     const expectedSessionGeneration = sessionGeneration;
     const opening = projectSelection;
     const current = (launched = false) => {
-      const occurrence = target.kind === "change" ? occurrenceOf(target.change.id, captured) : null;
+      const occurrence =
+        target.kind === "change" ? displayedOccurrence(target.change.id, captured) : null;
       return (
         !disposed &&
         (target.kind === "project" ? scope === captured : scopeLoaded(captured)) &&
@@ -1301,8 +1317,10 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
         !selectedArchived &&
         selectedChange?.id === change.id &&
         sameScopeKey(selectedScope, captured)
-      )
-        selectedChange = { ...selectedChange, ...result };
+      ) {
+        const displayed = displayedOccurrence(change.id, captured);
+        selectedChange = displayed ? displayed.change : { ...selectedChange, ...result };
+      }
       render();
     }
     if (reconciled) {
@@ -1556,7 +1574,7 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
       occurrenceUnavailable(change.id, targetScope)
     )
       return;
-    const occurrence = occurrenceOf(change.id, targetScope);
+    const occurrence = displayedOccurrence(change.id, targetScope);
     if (!occurrence) return;
     if (projectOpen) {
       projectOpen = false;
@@ -2234,7 +2252,9 @@ export function mountController(host: HostClient, appRoot: HTMLElement): () => v
           planning: request.planning,
         });
         const requestScope = sources.find((item) => scopeKeyOf(item.scope) === requestKey)?.scope;
-        const occurrence = requestScope ? occurrenceOf(request.change, requestScope) : undefined;
+        const occurrence = requestScope
+          ? displayedOccurrence(request.change, requestScope)
+          : undefined;
         if (
           !merged ||
           !requestScope ||

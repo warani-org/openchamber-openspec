@@ -58,8 +58,35 @@ const stageRank: Record<Stage, number> = {
   complete: 3,
 };
 
+const sourceRank: Record<ChangeSource["kind"], number> = {
+  worktree: 0,
+  project: 1,
+  checkout: 2,
+};
+
 function taskRatio(completedTasks: number, totalTasks: number): number {
   return totalTasks === 0 ? 0 : completedTasks / totalTasks;
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Clone occurrences with the displayed stage; an active ready worktree marks non-complete changes In progress. */
+export function promoteDisplayedOccurrences<S>(
+  occurrences: readonly Occurrence<S>[],
+): Occurrence<S>[] {
+  const promote = occurrences.some(
+    ({ source, change }) => source.kind === "worktree" && change.stage !== "complete",
+  );
+  return occurrences.map((occurrence) => ({
+    ...occurrence,
+    change: {
+      ...occurrence.change,
+      stage:
+        promote && occurrence.change.stage !== "complete" ? "progress" : occurrence.change.stage,
+    },
+  }));
 }
 
 function compareOccurrences<S>(
@@ -68,6 +95,8 @@ function compareOccurrences<S>(
 ): number {
   const leftChange = left.occurrence.change;
   const rightChange = right.occurrence.change;
+  const leftSource = left.occurrence.source;
+  const rightSource = right.occurrence.source;
   return (
     stageRank[rightChange.stage] - stageRank[leftChange.stage] ||
     taskRatio(rightChange.completedTasks, rightChange.totalTasks) -
@@ -75,6 +104,11 @@ function compareOccurrences<S>(
     rightChange.completedTasks - leftChange.completedTasks ||
     taskRatio(rightChange.completedArtifacts, rightChange.totalArtifacts) -
       taskRatio(leftChange.completedArtifacts, leftChange.totalArtifacts) ||
+    sourceRank[leftSource.kind] - sourceRank[rightSource.kind] ||
+    (leftSource.kind === "worktree" && rightSource.kind === "worktree"
+      ? compareText(leftSource.label, rightSource.label) ||
+        compareText(leftSource.directory, rightSource.directory)
+      : 0) ||
     left.sourceIndex - right.sourceIndex
   );
 }
@@ -93,7 +127,10 @@ export function mergeOccurrences<S>(occurrences: readonly Occurrence<S>[]): Merg
   });
   const merged: MergedChange<S>[] = [];
   for (const [id, entries] of groups) {
-    const sorted = [...entries].sort(compareOccurrences);
+    const displayed = promoteDisplayedOccurrences(entries.map((entry) => entry.occurrence));
+    const sorted = displayed
+      .map((occurrence, index) => ({ occurrence, sourceIndex: entries[index]!.sourceIndex }))
+      .sort(compareOccurrences);
     const winner = sorted[0]!.occurrence;
     merged.push({
       id,

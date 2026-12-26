@@ -20623,14 +20623,14 @@ test("aggregated board merges checkout occurrences with sections, tally, labels 
     await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
     await panel.getByRole("button", { name: "tree-only", exact: true }).waitFor();
     await panel.getByRole("button", { name: "Complete 1", exact: true }).waitFor();
-    assert.equal(await panel.getByRole("button", { name: "To do 2", exact: true }).count(), 1);
+    assert.equal(await panel.getByRole("button", { name: "To do 1", exact: true }).count(), 1);
     assert.equal(
-      await panel.getByRole("button", { name: "In progress 0", exact: true }).count(),
+      await panel.getByRole("button", { name: "In progress 1", exact: true }).count(),
       1,
     );
     assert.deepEqual(await panel.locator(".stage h2 button").allTextContents(), [
-      "To do 2",
-      "In progress 0",
+      "To do 1",
+      "In progress 1",
       "Complete 1",
       "Archived 0",
     ]);
@@ -20717,6 +20717,232 @@ test("aggregated board merges checkout occurrences with sections, tally, labels 
         .getAttribute("aria-description"),
       "Contains, 0 labels selected",
     );
+    await page.close();
+  });
+});
+
+test("a ready worktree with zero checked tasks promotes to In progress and owns detail and actions", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-storyboard-tree";
+    const changeId = "episode-storyboard-drafts";
+    const branch = "change/episode-storyboard-drafts";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate(
+      ({ worktree, changeId, branch }) => {
+        __remove("first-change");
+        __remove("second-change");
+        __addChanges([
+          { id: changeId, goal: "Main drafts goal", completedTasks: 0, totalTasks: 15 },
+        ]);
+        __worktrees([
+          { directory: worktree, name: "episode-storyboard-drafts", branch, status: "ready" },
+        ]);
+        __checkout(worktree, {
+          changes: [
+            { id: changeId, goal: "Worktree drafts goal", completedTasks: 0, totalTasks: 15 },
+          ],
+          proposal: "Worktree drafts proposal",
+          documents: { "proposal.md": "Worktree drafts proposal" },
+          tasksByChange: {
+            [changeId]: Array.from({ length: 15 }, (_, index) => ({
+              id: String(index + 1),
+              description: `Drafts task ${index + 1}`,
+              done: false,
+            })),
+          },
+        });
+      },
+      { worktree, changeId, branch },
+    );
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await panel.getByRole("button", { name: "In progress 1", exact: true }).waitFor();
+    assert.equal(await panel.getByRole("button", { name: "To do 0", exact: true }).count(), 1);
+    assert.equal(await panel.getByRole("button", { name: "Complete 0", exact: true }).count(), 1);
+    assert.deepEqual(await panel.locator(".stage h2 button").allTextContents(), [
+      "To do 0",
+      "In progress 1",
+      "Complete 0",
+      "Archived 0",
+    ]);
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: changeId, exact: true }) });
+    assert.equal(await card.count(), 1);
+    assert.equal(await card.locator(".source-badge .oc-sdk-badge").innerText(), branch);
+    assert.equal(
+      await card.getByRole("progressbar").getAttribute("aria-label"),
+      "0 of 15 tasks complete",
+    );
+    assert.equal(await card.getByRole("button", { name: "Apply", exact: true }).isEnabled(), true);
+    await card.getByRole("button", { name: changeId, exact: true }).click();
+    await panel.getByText("Worktree drafts proposal", { exact: true }).waitFor();
+    assert.equal(await panel.locator(".detail .stage-label").innerText(), "In progress");
+    assert.equal(await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(), branch);
+    assert.equal(
+      await panel.getByRole("textbox", { name: "Goal", exact: true }).inputValue(),
+      "Worktree drafts goal",
+    );
+    assert.ok(
+      await page.evaluate(
+        (worktree) =>
+          __requests.some(
+            (item) =>
+              item.path === "/document" &&
+              item.body.directory === worktree &&
+              item.body.expectedRoot === worktree + "/openspec" &&
+              item.body.expectedPlanning === "fixture-planning",
+          ),
+        worktree,
+      ),
+    );
+    await panel.getByRole("tab", { name: /Tasks · Written/ }).click();
+    await panel.getByText("Drafts task 1", { exact: true }).waitFor();
+    assert.ok(
+      await page.evaluate(
+        (worktree) =>
+          __requests.some(
+            (item) =>
+              item.path === "/tasks" &&
+              item.body.directory === worktree &&
+              item.body.expectedRoot === worktree + "/openspec" &&
+              item.body.expectedPlanning === "fixture-planning",
+          ),
+        worktree,
+      ),
+    );
+    await panel
+      .locator(".detail-footer")
+      .getByRole("button", { name: "Apply", exact: true })
+      .click();
+    await page.waitForFunction(() => __requests.some((item) => item.path === "compose"));
+    assert.match(await page.evaluate(() => __draft()), /0 of 15 tasks complete/);
+    assert.deepEqual(
+      await page.evaluate(() => __requests.find((item) => item.path === "attach").body.data),
+      {
+        directory: worktree,
+        root: worktree + "/openspec",
+        planning: "fixture-planning",
+        change: changeId,
+        collection: "active",
+      },
+    );
+    await page.close();
+  });
+});
+
+test("an ahead main checkout keeps its source over a promoted worktree occurrence", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-ahead-tree";
+    const changeId = "episode-storyboard-drafts";
+    const branch = "change/episode-storyboard-drafts";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate(
+      ({ worktree, changeId, branch }) => {
+        __remove("first-change");
+        __remove("second-change");
+        __addChanges([
+          { id: changeId, goal: "Main ahead goal", completedTasks: 5, totalTasks: 15 },
+        ]);
+        __worktrees([
+          { directory: worktree, name: "episode-storyboard-drafts", branch, status: "ready" },
+        ]);
+        __checkout(worktree, {
+          changes: [
+            { id: changeId, goal: "Worktree behind goal", completedTasks: 0, totalTasks: 15 },
+          ],
+          proposal: "Worktree behind proposal",
+          documents: { "proposal.md": "Worktree behind proposal" },
+        });
+      },
+      { worktree, changeId, branch },
+    );
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await panel.getByRole("button", { name: "In progress 1", exact: true }).waitFor();
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: changeId, exact: true }) });
+    await card.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    assert.equal(await card.locator(".card-goal").innerText(), "Main ahead goal");
+    assert.equal(
+      await card.getByRole("progressbar").getAttribute("aria-label"),
+      "5 of 15 tasks complete",
+    );
+    await card.getByRole("button", { name: changeId, exact: true }).click();
+    await panel.getByText("First version of proposal", { exact: true }).waitFor();
+    assert.equal(await panel.locator(".detail .stage-label").innerText(), "In progress");
+    assert.equal(await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(), "Origin");
+    assert.equal(
+      await panel.getByRole("textbox", { name: "Goal", exact: true }).inputValue(),
+      "Main ahead goal",
+    );
+    await panel.getByRole("tab", { name: /Tasks · Written/ }).click();
+    await panel.getByText("1.1 CLI description", { exact: true }).waitFor();
+    assert.ok(
+      await page.evaluate(() =>
+        __requests.some(
+          (item) =>
+            item.path === "/tasks" &&
+            item.body.directory === directory &&
+            item.body.expectedRoot === root &&
+            item.body.expectedPlanning === "fixture-planning",
+        ),
+      ),
+    );
+    assert.equal(
+      await page.evaluate(
+        (worktree) =>
+          __requests.some((item) => item.path === "/tasks" && item.body.directory === worktree),
+        worktree,
+      ),
+      false,
+    );
+    await page.close();
+  });
+});
+
+test("a planning occurrence in a ready worktree shows In progress and leaves To do empty", async () => {
+  await withPanel(async (browser, url) => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+    const panel = page.frameLocator("iframe");
+    const worktree = "/tmp/fixture-planning-tree";
+    const changeId = "planning-only";
+    const branch = "change/planning-tree";
+    await page.goto(url);
+    await panel.getByRole("button", { name: "first-change", exact: true }).waitFor();
+    await page.evaluate(
+      ({ worktree, changeId, branch }) => {
+        __remove("first-change");
+        __remove("second-change");
+        __proposalStatus("ready");
+        __worktrees([{ directory: worktree, name: "planning-only", branch, status: "ready" }]);
+        __checkout(worktree, {
+          changes: [
+            { id: changeId, goal: "Planning tree goal", completedTasks: 0, totalTasks: 15 },
+          ],
+          proposal: "Planning tree proposal",
+          documents: { "proposal.md": "Planning tree proposal" },
+        });
+      },
+      { worktree, changeId, branch },
+    );
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await panel.getByRole("button", { name: "In progress 1", exact: true }).waitFor();
+    assert.equal(await panel.getByRole("button", { name: "To do 0", exact: true }).count(), 1);
+    const card = panel
+      .locator(".change-card")
+      .filter({ has: panel.getByRole("button", { name: changeId, exact: true }) });
+    assert.equal(await card.count(), 1);
+    assert.equal(await card.locator(".source-badge .oc-sdk-badge").innerText(), branch);
+    await card.getByRole("button", { name: changeId, exact: true }).click();
+    await panel.getByText("Planning tree proposal", { exact: true }).waitFor();
+    assert.equal(await panel.locator(".detail .stage-label").innerText(), "In progress");
+    assert.equal(await panel.locator(".detail .source-badge .oc-sdk-badge").innerText(), branch);
     await page.close();
   });
 });
@@ -21091,7 +21317,7 @@ test("Refresh retains stale source occurrences, drops rows that leave a listing 
     }, worktree);
     await panel.getByRole("button", { name: "Refresh", exact: true }).click();
     await firstCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
-    await panel.getByRole("button", { name: "In progress 1", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "In progress 2", exact: true }).waitFor();
     await firstCard
       .getByText("first-change is stale; latest summary unavailable.", { exact: true })
       .waitFor({ state: "hidden" });
@@ -22236,7 +22462,11 @@ test("a board opened directly in a registered worktree orders sources, scopes cr
     const tieCard = panel
       .locator(".change-card")
       .filter({ has: panel.getByRole("button", { name: "tie-change", exact: true }) });
-    await tieCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
+    await tieCard
+      .locator(".source-badge .oc-sdk-badge")
+      .filter({ hasText: "change/current" })
+      .waitFor();
+    assert.equal(await tieCard.locator(".card-goal").innerText(), "Worktree tie");
     const treeOnly = panel
       .locator(".change-card")
       .filter({ has: panel.getByRole("button", { name: "worktree-only", exact: true }) });
@@ -22287,7 +22517,7 @@ test("a board opened directly in a registered worktree orders sources, scopes cr
     await page.evaluate((worktree) => __checkoutSummaryFailure(worktree, "first-change"), worktree);
     await panel.getByRole("button", { name: "Refresh", exact: true }).click();
     await firstCard.locator(".source-badge .oc-sdk-badge").filter({ hasText: "Origin" }).waitFor();
-    await panel.getByRole("button", { name: "In progress 3", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "In progress 4", exact: true }).waitFor();
     const request = {
       directory: worktree,
       root: worktree + "/openspec",
